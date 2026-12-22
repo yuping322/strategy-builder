@@ -56,14 +56,16 @@ def scaffold_strategy(
         f"signal_origin: {signal_origin}\n"
         f"{factor_block}"
         f"presets:\n"
-        f"  compact_10:\n"
+        f"  compact_20:\n"
         f"    tranche_divisor: 1\n"
-        f'    description: "Compact sleeve preset"\n'
+        f'    description: "20-stock rank-buffered sleeve (<=5% single stock)"\n'
         f"    params:\n"
-        f"      top_k: 10\n"
-        f"      lookback: 20\n"
-        f"      rebal_every: 20\n"
-        f"      min_adv20: 30000000.0\n",
+        f"      top_k: 20\n"
+        f"      lookback: 40\n"
+        f"      rebal_every: 30\n"
+        f"      min_adv20: 30000000.0\n"
+        f"      rank_buffer: 250\n"
+        f"      max_replace: 4\n",
         encoding="utf-8",
     )
 

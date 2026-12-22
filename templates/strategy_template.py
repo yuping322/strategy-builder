@@ -14,18 +14,26 @@ def build_weights(ctx: Any) -> pd.DataFrame:
     - Strict causality (5-cutoff identical output for date <= T_cut)
     - 0-seed determinism
     - Columns strictly ['date', 'symbol', 'weight'], weight >= 0, daily sum <= 1.0
+    - Standalone zero external dependencies (stdlib + numpy/pandas only) for SAA handover
     """
-    keep_cols = [c for c in ("date", "symbol", "close", "adv20", "is_suspended") if c in ctx.market_data.columns]
+    keep_cols = [
+        c
+        for c in ("date", "symbol", "close", "hfq_close", "adv20", "is_suspended")
+        if c in ctx.market_data.columns
+    ]
     md = ctx.market_data[keep_cols].copy()
     md["date"] = pd.to_datetime(md["date"])
     md = md.sort_values(["symbol", "date"])
 
-    lookback = int(ctx.preset_params.get("lookback", 20))
-    top_k = int(ctx.preset_params.get("top_k", 10))
-    rebal_every = int(ctx.preset_params.get("rebal_every", 20))
+    lookback = int(ctx.preset_params.get("lookback", 40))
+    top_k = int(ctx.preset_params.get("top_k", 20))
+    rebal_every = int(ctx.preset_params.get("rebal_every", 30))
     min_adv20 = float(ctx.preset_params.get("min_adv20", 30_000_000.0))
+    rank_buffer = int(ctx.preset_params.get("rank_buffer", max(top_k * 10, 200)))
+    max_replace = int(ctx.preset_params.get("max_replace", max(1, top_k // 5)))
 
-    grp = md.groupby("symbol", sort=False)["close"]
+    price_col = "hfq_close" if "hfq_close" in md.columns else "close"
+    grp = md.groupby("symbol", sort=False)[price_col]
     md["ret_1d"] = grp.pct_change()
     md["mom"] = grp.pct_change(lookback)
     md["vol20"] = md.groupby("symbol", sort=False)["ret_1d"].transform(
@@ -49,7 +57,18 @@ def build_weights(ctx: Any) -> pd.DataFrame:
             snap = md[md["date"] == dt].dropna(subset=["score"]).sort_values(
                 ["score", "symbol"], ascending=[False, True]
             )
-            picked = snap.head(top_k)["symbol"].tolist()
+            ranked = [str(s) for s in snap["symbol"].tolist()]
+            rank_map = {s: r for r, s in enumerate(ranked)}
+            if not last_weights:
+                picked = ranked[:top_k]
+            else:
+                inc = sorted([s for s in last_weights if s in rank_map], key=lambda s: (rank_map[s], s))
+                keep = [s for s in inc if rank_map[s] < rank_buffer]
+                drops = [s for s in inc if rank_map[s] >= rank_buffer]
+                n_rep = min(len(drops), max_replace)
+                retained = (keep + drops[: len(drops) - n_rep])[:top_k]
+                retained_set = set(retained)
+                picked = retained + [s for s in ranked if s not in retained_set][: max(0, top_k - len(retained))]
             if picked:
                 w = 1.0 / len(picked)
                 last_weights = {str(sym): w for sym in picked}

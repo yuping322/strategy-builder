@@ -23,7 +23,7 @@ HAS_SE = importlib.util.find_spec("strategy_evaluation") is not None
 def test_e2e_submit_factor_strategy_to_strategy_evaluation_v032(tmp_path: Path) -> None:
     from strategy_evaluation.passport.schema import verify_strategy_passport
 
-    lake = write_synthetic_qdata_lake(tmp_path / "qdata", n_days=260, n_symbols=24, seed=42)
+    lake = write_synthetic_qdata_lake(tmp_path / "qdata", n_days=260, n_symbols=60, seed=42)
     manifest = write_synthetic_factor_manifest(tmp_path / "admitted_factors_manifest.json")
     dates = pd.bdate_range("2023-01-03", periods=260)
     bundle = write_synthetic_reference_bundle(tmp_path / "live_reference_bundle", dates=dates)

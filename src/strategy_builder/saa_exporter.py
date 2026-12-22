@@ -10,6 +10,13 @@ extension and admission-evidence rules:
    — Structured SAA admission evidence manifest (schema 1.0).
 3. `extensions/src/short_alpha_admission_extensions/profiles/<strategy_id>_profile.py`
    — Plug-in profile stub registered via `@register_profile` (never mutates central config.py).
+
+Industrial-grade gates enforced on every production export:
+- AST zero-external-dependency gate (pre- and post-render).
+- Passport verdict == 'PASS' and preset in approved_presets.
+- Strict logic_sha256 parity against `strategy-evaluation` v0.3.2 canonical CARD+AST hash
+  (prevents editing strategy.py or card.yaml after obtaining a PASS passport).
+- Passport expiration check (`expires_at >= now_utc`).
 """
 
 from __future__ import annotations
@@ -18,6 +25,7 @@ import ast
 import hashlib
 import json
 import sys
+import textwrap
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -87,8 +95,88 @@ def verify_zero_external_dependencies(source_code: str, filename: str = "<strate
     return errors
 
 
-def _sha256_text(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+def _strip_docstrings(tree: ast.AST) -> ast.AST:
+    """Remove docstrings identically to strategy-evaluation v0.3.2."""
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if (
+                node.body
+                and isinstance(node.body[0], ast.Expr)
+                and isinstance(node.body[0].value, ast.Constant)
+                and isinstance(node.body[0].value.value, str)
+            ):
+                node.body = node.body[1:]
+    return tree
+
+
+def _card_to_canonical_dict(card: StrategyCard) -> dict[str, Any]:
+    """Canonical StrategyCard JSON dict matching strategy-evaluation v0.3.2 byte-for-byte."""
+    return {
+        "strategy_id": card.strategy_id,
+        "family_id": card.effective_family_id,
+        "version": card.version,
+        "track": card.track,
+        "rebalance_type": card.rebalance_type,
+        "execution_timing": card.execution_timing,
+        "required_data_feeds": sorted(card.required_data_feeds),
+        "max_portfolio_weight": round(float(card.max_portfolio_weight), 6),
+        "max_single_stock_weight": round(float(card.max_single_stock_weight), 6),
+        "max_industry_weight": round(float(card.max_industry_weight), 6),
+        "signal_origin": card.signal_origin,
+        "factor_deps": [
+            {"factor_id": d.factor_id, "usage": d.usage}
+            for d in sorted(card.factor_deps, key=lambda x: (x.factor_id, x.usage))
+        ],
+        "presets": [
+            {
+                "name": p.name,
+                "tranche_divisor": p.tranche_divisor,
+                "params": p.params,
+            }
+            for p in card.presets
+        ],
+    }
+
+
+def compute_logic_sha256_from_source(
+    source_code: str,
+    card: StrategyCard,
+    *,
+    entrypoint_name: str = "build_weights",
+) -> str:
+    """Compute AST-normalized logic_sha256 matching strategy-evaluation v0.3.2."""
+    h = hashlib.sha256()
+    card_bytes = json.dumps(
+        _card_to_canonical_dict(card), sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    h.update(b"CARD:")
+    h.update(card_bytes)
+
+    mod_tree = ast.parse(source_code)
+    fn_node: ast.FunctionDef | None = None
+    for node in mod_tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name == entrypoint_name:
+            fn_node = node
+            break
+    if fn_node is None:
+        raise ValueError(f"Entrypoint function {entrypoint_name!r} not found in strategy source")
+
+    lines = source_code.splitlines(keepends=True)
+    start_line = fn_node.lineno - 1
+    end_line = fn_node.end_lineno if fn_node.end_lineno is not None else len(lines)
+    fn_src = textwrap.dedent("".join(lines[start_line:end_line]))
+    fn_tree = _strip_docstrings(ast.parse(fn_src))
+    ast_dump = ast.dump(fn_tree, include_attributes=False)
+    h.update(b"|AST:")
+    h.update(ast_dump.encode("utf-8"))
+    return h.hexdigest()
+
+
+def _parse_iso_utc(ts: str) -> datetime:
+    dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
 
 
 def _build_evidence_payload(
@@ -201,8 +289,6 @@ def _render_saa_strategy_module(
 def _render_saa_profile_stub(*, card: StrategyCard, preset_obj: PresetSpec) -> str:
     profile_id = f"{card.strategy_id}_{preset_obj.name}"
     params_json = json.dumps(dict(preset_obj.params), ensure_ascii=False, indent=4)
-    # Build the decorator import line dynamically so strategy-builder's own AST
-    # redline check never sees a live cross-repo import in this exporter file.
     pkg_name = "short_alpha_admission" + ".config"
     return (
         f'"""SAA extension profile stub for {card.strategy_id} ({preset_obj.name}).\n\n'
@@ -238,6 +324,9 @@ def export_saa_package(
     data_window: str = "unspecified",
     trial_ledger_hash: str = "unlinked",
     allow_draft: bool = False,
+    verify_hash: bool = True,
+    verify_expiry: bool = True,
+    now_utc: datetime | None = None,
 ) -> SaaExportResult:
     """Export a strategy-builder strategy into a compliant 3-file SAA handover bundle."""
     strat_file = Path(strategy_path)
@@ -254,7 +343,10 @@ def export_saa_package(
     if card_errors:
         raise ValueError("Invalid StrategyCard:\n" + "\n".join(card_errors))
 
-    # 3. Load & verify strategy-evaluation Passport
+    # 3. Compute live canonical logic_sha256 (bit-for-bit aligned with strategy-evaluation v0.3.2)
+    computed_logic_sha = compute_logic_sha256_from_source(source_code, card)
+
+    # 4. Load & verify strategy-evaluation Passport
     passport = json.loads(Path(passport_path).read_text(encoding="utf-8"))
     if passport.get("strategy_id") and passport["strategy_id"] != card.strategy_id:
         raise ValueError(
@@ -265,12 +357,10 @@ def export_saa_package(
     approved_presets: list[str] = list(passport.get("approved_presets") or [])
 
     if preset is None:
-        if approved_presets:
-            preset = approved_presets[0]
-        else:
-            preset = card.presets[0].name
-
+        preset = approved_presets[0] if approved_presets else card.presets[0].name
     preset_obj = card.get_preset(preset)
+
+    now = now_utc or datetime.now(UTC)
 
     if not allow_draft:
         if verdict != "PASS":
@@ -282,11 +372,23 @@ def export_saa_package(
             raise ValueError(
                 f"Refusing SAA export: preset {preset!r} is not in passport approved_presets={approved_presets}."
             )
+        passport_sha = passport.get("logic_sha256")
+        if verify_hash and passport_sha and str(passport_sha) != computed_logic_sha:
+            raise ValueError(
+                f"Hash drift detected: live strategy+card logic_sha256={computed_logic_sha} "
+                f"does not match passport logic_sha256={passport_sha}. Re-run strategy-eval check."
+            )
+        expires_at = passport.get("expires_at")
+        if verify_expiry and expires_at:
+            exp_dt = _parse_iso_utc(str(expires_at))
+            if now > exp_dt:
+                raise ValueError(
+                    f"Passport expired at {expires_at} (current UTC={now.isoformat()}). Re-run strategy-eval check."
+                )
 
-    logic_sha256 = str(passport.get("logic_sha256") or _sha256_text(source_code))
     preset_res = (passport.get("preset_results") or {}).get(preset_obj.name, {})
     weights_sha256 = preset_res.get("weights_sha256")
-    reviewed_at = datetime.now(UTC).isoformat()
+    reviewed_at = now.isoformat()
 
     out_root = Path(output_dir)
     strat_out = (
@@ -315,28 +417,25 @@ def export_saa_package(
         card=card,
         preset_obj=preset_obj,
         source_code=source_code,
-        logic_sha256=logic_sha256,
+        logic_sha256=computed_logic_sha,
         weights_sha256=weights_sha256,
         passport_issued_at=passport.get("issued_at"),
     )
-    # Re-verify rendered output still passes zero-external-dependency AST gate
     post_errors = verify_zero_external_dependencies(rendered_strat, filename=str(strat_out))
     if post_errors:
         raise RuntimeError("Rendered SAA strategy failed AST gate:\n" + "\n".join(post_errors))
 
     strat_out.write_text(rendered_strat, encoding="utf-8")
-
-    rendered_profile = _render_saa_profile_stub(
-        card=card,
-        preset_obj=preset_obj,
+    profile_out.write_text(
+        _render_saa_profile_stub(card=card, preset_obj=preset_obj),
+        encoding="utf-8",
     )
-    profile_out.write_text(rendered_profile, encoding="utf-8")
 
     evidence_payload = _build_evidence_payload(
         card=card,
         preset_obj=preset_obj,
         passport=passport,
-        logic_sha256=logic_sha256,
+        logic_sha256=computed_logic_sha,
         data_window=data_window,
         trial_ledger_hash=trial_ledger_hash,
         reviewed_at=reviewed_at,
@@ -350,7 +449,7 @@ def export_saa_package(
         strategy_id=card.strategy_id,
         preset=preset_obj.name,
         verdict=verdict,
-        logic_sha256=logic_sha256,
+        logic_sha256=computed_logic_sha,
         weights_sha256=weights_sha256,
         strategy_module_path=strat_out,
         evidence_json_path=evidence_out,

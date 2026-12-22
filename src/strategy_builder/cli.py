@@ -1,18 +1,25 @@
-"""CLI entrypoint for `strategy-builder` (validate / build / submit / export-saa)."""
+"""CLI entrypoint for `strategy-builder` (validate / build / submit / export-saa / doctor)."""
 
 from __future__ import annotations
 
 import argparse
 import importlib
+import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 
 from strategy_builder.contract import StrategyContext, load_strategy_card
 from strategy_builder.eval_bridge import run_strategy_eval_check
 from strategy_builder.manifest_loader import load_factor_manifest, validate_card_against_manifest
-from strategy_builder.qdata_bridge import load_qdata_market_panel
-from strategy_builder.saa_exporter import export_saa_package
+from strategy_builder.qdata_bridge import (
+    ENV_QDATA_ROOT,
+    QDataLakeError,
+    _resolve_table_dir,
+    load_qdata_market_panel,
+)
+from strategy_builder.saa_exporter import export_saa_package, verify_zero_external_dependencies
 from strategy_builder.weight_exporter import export_target_weights
 
 
@@ -28,6 +35,59 @@ def _load_callable(spec: str):
     return obj
 
 
+def run_doctor(*, repo_root: Path, qdata_root: str | None = None) -> dict[str, object]:
+    """Run environment, data-lake, and research-strategy health diagnostics."""
+    resolved_qdata = qdata_root or os.environ.get(ENV_QDATA_ROOT)
+    qdata_info: dict[str, object] = {"configured": bool(resolved_qdata), "root": resolved_qdata}
+    if resolved_qdata:
+        root_p = Path(resolved_qdata)
+        for tbl in ("stock_daily", "adj_factor"):
+            try:
+                loc = _resolve_table_dir(root_p, tbl)
+                qdata_info[tbl] = {"ok": True, "path": str(loc)}
+            except QDataLakeError as exc:
+                qdata_info[tbl] = {"ok": False, "error": str(exc)}
+
+    se_installed = importlib.util.find_spec("strategy_evaluation") is not None
+    strategies: list[dict[str, object]] = []
+    ok = True
+    research_dir = repo_root / "research"
+    if research_dir.is_dir():
+        for obj_dir in sorted(
+            p for p in research_dir.iterdir() if p.is_dir() and p.name.startswith("objective_")
+        ):
+            card_path = obj_dir / "card.yaml"
+            strat_path = obj_dir / "strategy.py"
+            item: dict[str, object] = {"objective": obj_dir.name}
+            if card_path.is_file():
+                card = load_strategy_card(card_path)
+                card_errs = card.validate()
+                item["strategy_id"] = card.strategy_id
+                item["card_valid"] = len(card_errs) == 0
+                item["card_errors"] = card_errs
+                if card_errs:
+                    ok = False
+            else:
+                item["card_valid"] = False
+                item["card_errors"] = ["card.yaml missing"]
+                ok = False
+            if strat_path.is_file():
+                dep_errs = verify_zero_external_dependencies(
+                    strat_path.read_text(encoding="utf-8"), filename=str(strat_path)
+                )
+                item["saa_zero_dep_ready"] = len(dep_errs) == 0
+                item["saa_dep_errors"] = dep_errs
+            strategies.append(item)
+
+    return {
+        "healthy": ok,
+        "python": sys.version.split()[0],
+        "strategy_evaluation_installed": se_installed,
+        "qdata": qdata_info,
+        "strategies": strategies,
+    }
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="strategy-builder",
@@ -39,7 +99,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_val.add_argument("--card", required=True)
     p_val.add_argument("--factor-manifest", default=None)
 
-    p_build = sub.add_parser("build", help="Run a strategy entrypoint locally and export weights Parquet.")
+    p_build = sub.add_parser(
+        "build", help="Run a strategy entrypoint locally and export weights Parquet."
+    )
     p_build.add_argument("--entrypoint", required=True)
     p_build.add_argument("--card", required=True)
     p_build.add_argument("--qdata-root", required=True)
@@ -47,6 +109,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_build.add_argument("--start-date", default=None)
     p_build.add_argument("--end-date", default=None)
     p_build.add_argument("--preset", default=None)
+    p_build.add_argument("--no-adj-factor", action="store_true")
     p_build.add_argument("--output-dir", default="out/weights")
 
     p_sub = sub.add_parser("submit", help="Submit strategy entrypoint to strategy-evaluation check.")
@@ -57,9 +120,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_sub.add_argument("--end-date", default=None)
     p_sub.add_argument("--factor-manifest", default=None)
     p_sub.add_argument("--bundle-dir", default=None)
-    p_sub.add_argument("--ortho-scope", default="incremental", choices=("incremental", "standalone_new_track"))
+    p_sub.add_argument(
+        "--ortho-scope", default="incremental", choices=("incremental", "standalone_new_track")
+    )
     p_sub.add_argument("--output-dir", default="artifacts/strategy_eval")
     p_sub.add_argument("--ledger-path", default="var/strategy_eval/trial_ledger.jsonl")
+    p_sub.add_argument("--timeout", type=float, default=1800.0)
 
     p_saa = sub.add_parser(
         "export-saa",
@@ -68,8 +134,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_saa.add_argument("--strategy", required=True, help="Path to strategy.py")
     p_saa.add_argument("--card", required=True, help="Path to card.yaml")
     p_saa.add_argument("--passport", required=True, help="Path to <strategy_id>_passport.json")
-    p_saa.add_argument("--preset", default=None, help="Approved preset name (defaults to first approved preset)")
-    p_saa.add_argument("--output-dir", default="out/saa_handover", help="Output directory mirroring SAA repo layout")
+    p_saa.add_argument(
+        "--preset", default=None, help="Approved preset name (defaults to first approved preset)"
+    )
+    p_saa.add_argument(
+        "--output-dir",
+        default="out/saa_handover",
+        help="Output directory mirroring SAA repo layout",
+    )
     p_saa.add_argument("--data-window", default="unspecified", help="Evaluated date range string")
     p_saa.add_argument("--trial-ledger-hash", default="unlinked", help="TrialLedger SHA-256 hash")
     p_saa.add_argument(
@@ -77,6 +149,10 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Allow dry-run export even when passport verdict != PASS (marks DRAFT_NOT_ADMITTED).",
     )
+
+    p_doc = sub.add_parser("doctor", help="Run environment, qdata, and strategy health diagnostics.")
+    p_doc.add_argument("--repo-root", default=".")
+    p_doc.add_argument("--qdata-root", default=None)
     return parser
 
 
@@ -91,7 +167,12 @@ def main(argv: list[str] | None = None) -> int:
             res = validate_card_against_manifest(card, mf)
             if not res.passed:
                 errs.extend(res.reasons)
-        print(json.dumps({"strategy_id": card.strategy_id, "valid": len(errs) == 0, "errors": errs}, ensure_ascii=False))
+        print(
+            json.dumps(
+                {"strategy_id": card.strategy_id, "valid": len(errs) == 0, "errors": errs},
+                ensure_ascii=False,
+            )
+        )
         return 0 if not errs else 2
 
     if args.command == "build":
@@ -106,6 +187,7 @@ def main(argv: list[str] | None = None) -> int:
             table_name=args.table,
             start_date=args.start_date,
             end_date=args.end_date,
+            apply_adj_factor=not args.no_adj_factor,
         )
         builder = _load_callable(args.entrypoint)
         ctx = StrategyContext(
@@ -149,6 +231,7 @@ def main(argv: list[str] | None = None) -> int:
             ortho_scope=args.ortho_scope,
             output_dir=args.output_dir,
             ledger_path=args.ledger_path,
+            timeout_seconds=args.timeout,
         )
         if proc.stdout:
             print(proc.stdout, end="")
@@ -169,7 +252,10 @@ def main(argv: list[str] | None = None) -> int:
                 allow_draft=args.allow_draft,
             )
         except ValueError as exc:
-            print(json.dumps({"exported": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+            print(
+                json.dumps({"exported": False, "error": str(exc)}, ensure_ascii=False),
+                file=sys.stderr,
+            )
             return 2
         print(
             json.dumps(
@@ -188,6 +274,11 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
         return 0
+
+    if args.command == "doctor":
+        report = run_doctor(repo_root=Path(args.repo_root), qdata_root=args.qdata_root)
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0 if report["healthy"] else 2
 
     return 1
 

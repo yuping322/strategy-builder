@@ -1,4 +1,4 @@
-"""Pure causal quality-stability + crowding-gate strategy with rank-buffer hysteresis (L2a StrategyContract)."""
+"""Pure causal quality-stability + crowding-gate strategy with rank-buffer, industry cap, and tranche smoothing."""
 
 from __future__ import annotations
 
@@ -9,10 +9,10 @@ import pandas as pd
 
 
 def build_weights(ctx: Any) -> pd.DataFrame:
-    """Build strictly causal target weights with volatility crowding pre-gate and rank-buffer hysteresis."""
+    """Build strictly causal target weights with hfq_close support, rank-buffer, industry cap, and tranche blending."""
     keep_cols = [
         c
-        for c in ("date", "symbol", "close", "adv20", "is_suspended", "industry")
+        for c in ("date", "symbol", "close", "hfq_close", "adv20", "is_suspended", "industry")
         if c in ctx.market_data.columns
     ]
     md = ctx.market_data[keep_cols].copy()
@@ -27,13 +27,21 @@ def build_weights(ctx: Any) -> pd.DataFrame:
     rank_buffer = int(ctx.preset_params.get("rank_buffer", max(top_k * 10, 200)))
     max_replace = int(ctx.preset_params.get("max_replace", max(1, top_k // 4)))
 
-    grp_close = md.groupby("symbol", sort=False)["close"]
-    md["ret_1d"] = grp_close.pct_change()
-    md["ret_lb"] = grp_close.pct_change(lookback)
+    card = getattr(ctx, "card", None)
+    max_single = float(getattr(card, "max_single_stock_weight", 0.06)) if card is not None else 0.06
+    max_ind = float(getattr(card, "max_industry_weight", 0.20)) if card is not None else 0.20
+    tranche_divisor = int(ctx.preset_params.get("tranche_divisor", 1))
+    if tranche_divisor < 1:
+        tranche_divisor = 1
+
+    price_col = "hfq_close" if "hfq_close" in md.columns else "close"
+    grp_px = md.groupby("symbol", sort=False)[price_col]
+    md["ret_1d"] = grp_px.pct_change()
+    md["ret_lb"] = grp_px.pct_change(lookback)
     md["vol_20d"] = md.groupby("symbol", sort=False)["ret_1d"].transform(
         lambda s: s.rolling(20, min_periods=12).std()
     )
-    # Primary causal signal: risk-adjusted trailing stability
+    # Primary causal signal: risk-adjusted trailing stability on split-adjusted prices
     md["score"] = md["ret_lb"] / (md["vol_20d"] + 1e-6)
 
     if "adv20" in md.columns:
@@ -43,12 +51,14 @@ def build_weights(ctx: Any) -> pd.DataFrame:
 
     dates = sorted(md["date"].unique())
     rows: list[dict[str, object]] = []
-    last_weights: dict[str, float] = {}
+    last_slot_weights: dict[str, float] = {}
+    tranche_slots: list[dict[str, float]] = []
+    blended_weights: dict[str, float] = {}
 
     for idx, dt in enumerate(dates):
         if idx < lookback:
             continue
-        if (idx - lookback) % rebal_every == 0 or not last_weights:
+        if (idx - lookback) % rebal_every == 0 or not last_slot_weights:
             snap = md[md["date"] == dt].dropna(subset=["score", "vol_20d"]).copy()
             if not snap.empty:
                 # GATE_ONLY crowding filter: exclude top tail of 20d volatility
@@ -59,32 +69,64 @@ def build_weights(ctx: Any) -> pd.DataFrame:
                 gated = gated.sort_values(["score", "symbol"], ascending=[False, True])
                 ranked_syms = [str(s) for s in gated["symbol"].tolist()]
                 rank_map = {sym: r for r, sym in enumerate(ranked_syms)}
+                ind_map = (
+                    dict(zip(gated["symbol"].astype(str), gated["industry"].astype(str), strict=False))
+                    if "industry" in gated.columns
+                    else {}
+                )
 
-                if not last_weights:
-                    picked = ranked_syms[:top_k]
+                eff_k = min(top_k, max(1, len(ranked_syms) // 2))
+                eff_buf = min(rank_buffer, max(eff_k * 2, len(ranked_syms) // 2))
+                if not last_slot_weights:
+                    picked = ranked_syms[:eff_k]
                 else:
-                    # Causal rank-buffer hysteresis: keep incumbents inside rank_buffer
                     incumbents = sorted(
-                        [s for s in last_weights if s in rank_map],
+                        [s for s in last_slot_weights if s in rank_map],
                         key=lambda s: (rank_map[s], s),
                     )
-                    keep_in_buffer = [s for s in incumbents if rank_map[s] < rank_buffer]
-                    drop_candidates = [s for s in incumbents if rank_map[s] >= rank_buffer]
-
-                    # Cap replacements per rebalance to enforce low-freq turnover budget
+                    keep_in_buffer = [s for s in incumbents if rank_map[s] < eff_buf]
+                    drop_candidates = [s for s in incumbents if rank_map[s] >= eff_buf]
                     n_replace = min(len(drop_candidates), max_replace)
                     retained = keep_in_buffer + drop_candidates[: len(drop_candidates) - n_replace]
-                    retained = retained[:top_k]
+                    retained = retained[:eff_k]
                     retained_set = set(retained)
-
-                    needed = max(0, top_k - len(retained))
+                    needed = max(0, eff_k - len(retained))
                     additions = [s for s in ranked_syms if s not in retained_set][:needed]
                     picked = retained + additions
 
                 if picked:
-                    w = 1.0 / len(picked)
-                    last_weights = {str(sym): w for sym in picked}
-        for sym, w in sorted(last_weights.items()):
+                    base_w = min(1.0 / len(picked), max_single) if len(picked) * max_single >= 1.0 else 1.0 / len(picked)
+                    slot_w = {str(sym): base_w for sym in picked}
+                    # Enforce industry cap only when universe spans enough real industries to stay invested
+                    real_inds = {ind_map.get(s, "UNKNOWN") for s in picked} - {"", "UNKNOWN"}
+                    if len(real_inds) * max_ind >= 1.0:
+                        for _ in range(6):
+                            ind_sums: dict[str, float] = {}
+                            for s, w in slot_w.items():
+                                ind = ind_map.get(s, "UNKNOWN")
+                                if ind and ind != "UNKNOWN":
+                                    ind_sums[ind] = ind_sums.get(ind, 0.0) + w
+                            over = {i: sw for i, sw in ind_sums.items() if sw > max_ind + 1e-12}
+                            if not over:
+                                break
+                            for ind, sw in over.items():
+                                ratio = max_ind / sw
+                                for s in list(slot_w):
+                                    if ind_map.get(s, "UNKNOWN") == ind:
+                                        slot_w[s] *= ratio
+
+                    last_slot_weights = slot_w
+                    tranche_slots.append(slot_w)
+                    if len(tranche_slots) > tranche_divisor:
+                        tranche_slots = tranche_slots[-tranche_divisor:]
+                    inv_n = 1.0 / len(tranche_slots)
+                    blended: dict[str, float] = {}
+                    for sl in tranche_slots:
+                        for s, w in sl.items():
+                            blended[s] = blended.get(s, 0.0) + w * inv_n
+                    blended_weights = {s: w for s, w in sorted(blended.items()) if w > 1e-12}
+
+        for sym, w in sorted(blended_weights.items()):
             rows.append({"date": dt, "symbol": sym, "weight": w})
 
     return pd.DataFrame(rows, columns=["date", "symbol", "weight"])

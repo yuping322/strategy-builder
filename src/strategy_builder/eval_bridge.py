@@ -2,9 +2,24 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
+
+
+@dataclass(frozen=True)
+class EvalRunResult:
+    """Structured result from an isolated `strategy-eval check` subprocess run."""
+
+    returncode: int
+    command: tuple[str, ...]
+    stdout: str
+    stderr: str
+    passport_path: Path | None = None
+    verdict: str | None = None
+    approved_presets: tuple[str, ...] = ()
 
 
 def build_strategy_eval_command(
@@ -62,7 +77,48 @@ def build_strategy_eval_command(
     return cmd
 
 
-def run_strategy_eval_check(**kwargs) -> subprocess.CompletedProcess[str]:
-    """Run `strategy-eval check` in an isolated subprocess to preserve strict layer boundaries."""
+def _discover_passport(output_dir: Path) -> tuple[Path | None, str | None, tuple[str, ...]]:
+    if not output_dir.is_dir():
+        return None, None, ()
+    candidates = sorted(
+        output_dir.glob("*passport*.json"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    if not candidates:
+        return None, None, ()
+    pp_path = candidates[0]
+    try:
+        data = json.loads(pp_path.read_text(encoding="utf-8"))
+        verdict = str(data.get("verdict")) if data.get("verdict") is not None else None
+        approved = tuple(str(x) for x in (data.get("approved_presets") or ()))
+        return pp_path, verdict, approved
+    except (OSError, ValueError):
+        return pp_path, None, ()
+
+
+def run_strategy_eval_check(
+    *,
+    timeout_seconds: float | None = 1800.0,
+    **kwargs,
+) -> EvalRunResult:
+    """Run `strategy-eval check` in an isolated subprocess with timeout and structured parsing."""
     cmd = build_strategy_eval_command(**kwargs)
-    return subprocess.run(cmd, capture_output=True, text=True, check=False)
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=timeout_seconds,
+    )
+    out_dir = Path(kwargs.get("output_dir", "artifacts/strategy_eval"))
+    pp_path, verdict, approved = _discover_passport(out_dir)
+    return EvalRunResult(
+        returncode=proc.returncode,
+        command=tuple(cmd),
+        stdout=proc.stdout,
+        stderr=proc.stderr,
+        passport_path=pp_path,
+        verdict=verdict,
+        approved_presets=approved,
+    )

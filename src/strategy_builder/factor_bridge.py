@@ -1,0 +1,77 @@
+"""Manifest-locked factor panel bridge for factor-evaluation -> strategy-builder.
+
+Enforces two industrial-grade redlines at runtime:
+1. Every `usage: primary` factor declared in `card.yaml` must exist in
+   `admitted_factors_manifest.json`, have `gate6_pass=True`, and NOT be `GATE_ONLY`.
+2. Every primary factor column is automatically oriented by its locked manifest
+   `direction` (+1 or -1) so strategy code can never accidentally invert sign.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+import pandas as pd
+
+from strategy_builder.contract import StrategyCard
+from strategy_builder.manifest_loader import (
+    FactorManifest,
+    load_factor_manifest,
+    validate_card_against_manifest,
+)
+
+
+@dataclass(frozen=True)
+class OrientedFactorPanel:
+    """Strictly PIT-sliced, direction-locked factor panel ready for strategy consumption."""
+
+    frame: pd.DataFrame
+    primary_columns: tuple[str, ...]
+    gate_columns: tuple[str, ...]
+    manifest_commit: str | None
+
+
+def apply_manifest_directions(
+    factor_df: pd.DataFrame,
+    *,
+    card: StrategyCard,
+    manifest: FactorManifest | str | Path,
+    as_of: str | pd.Timestamp | None = None,
+) -> OrientedFactorPanel:
+    """Validate card against manifest, enforce PIT cutoff, and orient primary factor columns."""
+    mf = manifest if isinstance(manifest, FactorManifest) else load_factor_manifest(manifest)
+    val = validate_card_against_manifest(card, mf)
+    if not val.passed:
+        raise ValueError("Card failed factor manifest validation: " + "; ".join(val.reasons))
+
+    if not {"date", "symbol"}.issubset(factor_df.columns):
+        raise ValueError("factor_df must contain 'date' and 'symbol' columns")
+
+    out = factor_df.copy()
+    out["date"] = pd.to_datetime(out["date"])
+    if as_of is not None:
+        out = out[out["date"] <= pd.Timestamp(as_of)].copy()
+
+    primary_cols: list[str] = []
+    gate_cols: list[str] = []
+
+    for dep in card.factor_deps:
+        fid = dep.factor_id
+        if fid not in out.columns:
+            raise KeyError(f"Declared factor column {fid!r} missing from factor_df")
+        if dep.usage == "primary":
+            direction = mf.get_direction(fid)
+            oriented_col = f"{fid}__oriented"
+            out[oriented_col] = pd.to_numeric(out[fid], errors="coerce") * float(direction)
+            primary_cols.append(oriented_col)
+        else:
+            gate_cols.append(fid)
+
+    out = out.sort_values(["symbol", "date"]).reset_index(drop=True)
+    return OrientedFactorPanel(
+        frame=out,
+        primary_columns=tuple(primary_cols),
+        gate_columns=tuple(gate_cols),
+        manifest_commit=val.manifest_commit,
+    )

@@ -1,6 +1,6 @@
 strategy_id: quality_shareholder_return_v2
 family_id: quality_shareholder_return
-version: "2.1.0"
+version: "2.2.0"
 track: low_freq
 rebalance_type: periodic
 execution_timing: t_close_to_t1_vwap
@@ -31,6 +31,7 @@ presets:
     tranche_divisor: 2
     description: "Standard 20-stock 2-tranche rank-buffered sleeve"
     params:
+      tranche_divisor: 2
       top_k: 20
       lookback: 40
       rebal_every: 25
