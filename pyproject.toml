@@ -1,0 +1,60 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "investment-platform-strategy-builder"
+version = "2.0.0"
+description = "L2a Strategy Construction Layer bridging quant-data-platform (qdata v3.6), factor-evaluation (factor_manifest/1.0), and strategy-evaluation (v0.3.2)."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26,<2.5",
+    "pandas>=2.1",
+    "pyarrow>=15.0",
+    "PyYAML>=6.0",
+]
+
+[project.optional-dependencies]
+quant-core = [
+    "quant-core==1.0.1",
+]
+factors = [
+    "factor-compute",
+]
+eval = [
+    "strategy-evaluation>=0.3.2",
+]
+specialty-data = [
+    "akshare>=1.18.21",
+    "tushare>=1.4.29",
+]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+    "mypy>=1.11",
+]
+
+[project.scripts]
+strategy-builder = "strategy_builder.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/strategy_builder", "research"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "research"]
+pythonpath = ["src", "."]
+addopts = "-q --import-mode=importlib"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "B", "UP"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+disable_error_code = ["import-untyped"]

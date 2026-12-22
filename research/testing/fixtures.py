@@ -1,0 +1,146 @@
+"""Deterministic synthetic qdata v3.6 lake, factor_manifest/1.0, and live_reference_bundle fixtures.
+
+STRICTLY for unit tests, CI smoke invariants, and integration testing — NEVER return evidence.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+
+def make_synthetic_market_panel(
+    *,
+    n_days: int = 120,
+    n_symbols: int = 20,
+    start_date: str = "2024-01-02",
+    seed: int = 42,
+) -> pd.DataFrame:
+    """Create a deterministic, PIT-clean A-share market panel compatible with qdata v3.6 & strategy-evaluation."""
+    rng = np.random.default_rng(seed)
+    dates = pd.bdate_range(start_date, periods=n_days)
+    industries = ("Tech", "Finance", "Consumer", "Healthcare", "Industrial")
+    rows: list[dict[str, object]] = []
+
+    for i in range(n_symbols):
+        sym = f"{600000 + i:06d}.SH" if i % 2 == 0 else f"{1 + i:06d}.SZ"
+        ind = industries[i % len(industries)]
+        drift = 0.0004 + (i % 5) * 0.00025
+        rets = rng.normal(drift, 0.016, size=n_days)
+        close = 15.0 * np.cumprod(1.0 + rets)
+        open_p = close * (1.0 + rng.normal(0.0, 0.003, size=n_days))
+        high_p = np.maximum(open_p, close) * (1.0 + np.abs(rng.normal(0.0, 0.005, size=n_days)))
+        low_p = np.minimum(open_p, close) * (1.0 - np.abs(rng.normal(0.0, 0.005, size=n_days)))
+        vwap = (open_p + high_p + low_p + close) / 4.0
+        amount = rng.uniform(5e7, 3e8, size=n_days)
+        volume = amount / np.maximum(vwap, 1e-6)
+        adv20 = pd.Series(amount).rolling(20, min_periods=1).mean().to_numpy()
+
+        for j, dt in enumerate(dates):
+            rows.append(
+                {
+                    "date": dt,
+                    "symbol": sym,
+                    "open": float(open_p[j]),
+                    "high": float(high_p[j]),
+                    "low": float(low_p[j]),
+                    "close": float(close[j]),
+                    "vwap": float(vwap[j]),
+                    "volume": float(volume[j]),
+                    "amount": float(amount[j]),
+                    "adj_factor": 1.0,
+                    "adv20": float(adv20[j]),
+                    "is_suspended": False,
+                    "is_limit_up": False,
+                    "is_limit_down": False,
+                    "industry": ind,
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def write_synthetic_qdata_lake(root: Path, *, n_days: int = 260, n_symbols: int = 24, seed: int = 42) -> Path:
+    """Write a qdata v3.6 compliant ZSTD Parquet lake partitioned by year (date32[day])."""
+    panel = make_synthetic_market_panel(n_days=n_days, n_symbols=n_symbols, start_date="2023-01-03", seed=seed)
+    daily_dir = root / "market_data" / "daily" / "stock_daily"
+    daily_dir.mkdir(parents=True, exist_ok=True)
+
+    panel["year"] = pd.to_datetime(panel["date"]).dt.year
+    for yr, grp in panel.groupby("year"):
+        out_df = grp.drop(columns=["year"]).copy()
+        out_df["date"] = pd.to_datetime(out_df["date"]).dt.date
+        table = pa.Table.from_pandas(out_df, preserve_index=False)
+        # Ensure date column is strictly pa.date32()
+        idx = table.schema.get_field_index("date")
+        table = table.set_column(idx, "date", table.column("date").cast(pa.date32()))
+        pq.write_table(table, daily_dir / f"{yr}.parquet", compression="zstd")
+    return root
+
+
+def write_synthetic_factor_manifest(path: Path) -> Path:
+    """Write a valid factor_manifest/1.0 JSON covering MAIN_POOL and GATE_ONLY factors."""
+    payload = {
+        "schema_version": "factor_manifest/1.0",
+        "factor_compute_commit": "2d3e3dd_test",
+        "factor_evaluation_commit": "8f0fbed_test",
+        "generated_at": "2026-12-22T00:00:00Z",
+        "factors": {
+            "fc_quality_stability_60d": {
+                "route": "MAIN_POOL",
+                "direction": 1,
+                "best_horizon": 20,
+                "gate6_pass": True,
+            },
+            "fc_crowding_vol_gate_20d": {
+                "route": "GATE_ONLY",
+                "direction": -1,
+                "best_horizon": 20,
+                "gate6_pass": True,
+            },
+        },
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def write_synthetic_reference_bundle(bundle_dir: Path, *, dates: pd.DatetimeIndex, seed: int = 7) -> Path:
+    """Write a minimal live_reference_bundle directory compatible with strategy-evaluation v0.3.2."""
+    rng = np.random.default_rng(seed)
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+    ret_df = pd.DataFrame(
+        {
+            "date": dates,
+            "live_core_engine": rng.normal(0.0003, 0.011, size=len(dates)),
+        }
+    )
+    ret_df.to_parquet(bundle_dir / "live_engine_returns.parquet", index=False)
+
+    f5_df = pd.DataFrame(
+        {
+            "date": dates,
+            "mkt": rng.normal(0.0002, 0.012, size=len(dates)),
+            "smb": rng.normal(0.0, 0.006, size=len(dates)),
+            "hml": rng.normal(0.0, 0.005, size=len(dates)),
+            "mom": rng.normal(0.0, 0.007, size=len(dates)),
+            "liq": rng.normal(0.0, 0.004, size=len(dates)),
+        }
+    )
+    f5_df.to_parquet(bundle_dir / "pit_factors_5f.parquet", index=False)
+
+    feeds = {
+        "schema_version": "production_feeds_catalog/1.0",
+        "feeds": ["fulla_daily", "etf_daily", "ah_daily"],
+    }
+    (bundle_dir / "production_feeds_catalog.json").write_text(json.dumps(feeds, indent=2), encoding="utf-8")
+    meta = {
+        "schema_version": "live_reference_bundle/1.0",
+        "generated_at": pd.Timestamp.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    (bundle_dir / "bundle_meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    return bundle_dir

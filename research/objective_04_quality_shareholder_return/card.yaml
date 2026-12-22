@@ -1,0 +1,45 @@
+strategy_id: quality_shareholder_return_v2
+family_id: quality_shareholder_return
+version: "2.0.0"
+track: low_freq
+rebalance_type: periodic
+execution_timing: t_close_to_t1_vwap
+required_data_feeds:
+  - fulla_daily
+max_portfolio_weight: 0.25
+max_single_stock_weight: 0.06
+max_industry_weight: 0.20
+signal_origin: factor
+factor_deps:
+  - factor_id: fc_quality_stability_60d
+    usage: primary
+  - factor_id: fc_crowding_vol_gate_20d
+    usage: gate
+presets:
+  compact_10:
+    tranche_divisor: 1
+    description: "Compact 10-stock sleeve for 50w-100w capital"
+    params:
+      top_k: 10
+      lookback: 40
+      rebal_every: 20
+      min_adv20: 30000000.0
+      max_vol_pct: 0.80
+  standard_20:
+    tranche_divisor: 2
+    description: "Standard 20-stock 2-tranche sleeve"
+    params:
+      top_k: 16
+      lookback: 40
+      rebal_every: 20
+      min_adv20: 30000000.0
+      max_vol_pct: 0.80
+  slow_30d:
+    tranche_divisor: 1
+    description: "Low-turnover 30d rebalance sleeve"
+    params:
+      top_k: 12
+      lookback: 40
+      rebal_every: 30
+      min_adv20: 30000000.0
+      max_vol_pct: 0.75

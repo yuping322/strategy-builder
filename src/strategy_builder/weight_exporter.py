@@ -1,0 +1,91 @@
+"""Deterministic ZSTD Parquet target-weights exporter aligned with strategy-evaluation v0.3.2."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from strategy_builder.contract import (
+    compute_weights_sha256,
+    validate_target_weights_frame,
+)
+
+
+@dataclass(frozen=True)
+class ExportedWeightsArtifact:
+    strategy_id: str
+    preset_name: str
+    parquet_path: Path
+    meta_path: Path
+    weights_sha256: str
+    row_count: int
+    date_count: int
+
+
+def export_target_weights(
+    df: pd.DataFrame,
+    *,
+    strategy_id: str,
+    preset_name: str,
+    output_dir: str | Path,
+) -> ExportedWeightsArtifact:
+    """Validate and atomically write target weights to ZSTD Parquet with SHA-256 checksum."""
+    norm, errs = validate_target_weights_frame(df)
+    if errs:
+        raise ValueError(
+            f"Refusing to export invalid target weights for {strategy_id}:{preset_name}: {errs}"
+        )
+
+    out_root = Path(output_dir)
+    out_root.mkdir(parents=True, exist_ok=True)
+    parquet_path = out_root / f"{strategy_id}__{preset_name}.parquet"
+    meta_path = out_root / f"{strategy_id}__{preset_name}.meta.json"
+
+    weights_sha256 = compute_weights_sha256(norm)
+
+    write_df = norm.loc[:, ["date", "symbol", "weight"]].copy()
+    write_df["date"] = pd.to_datetime(write_df["date"]).dt.date
+    write_df["symbol"] = write_df["symbol"].astype(str)
+    write_df["weight"] = write_df["weight"].astype("float64")
+
+    schema = pa.schema(
+        [
+            ("date", pa.date32()),
+            ("symbol", pa.string()),
+            ("weight", pa.float64()),
+        ]
+    )
+    table = pa.Table.from_pandas(write_df, schema=schema, preserve_index=False)
+
+    tmp_path = parquet_path.with_suffix(".parquet.tmp")
+    pq.write_table(table, tmp_path, compression="zstd")
+    tmp_path.replace(parquet_path)
+
+    date_count = int(norm["date"].nunique())
+    meta = {
+        "schema_version": "strategy_builder_weights/1.0",
+        "strategy_id": strategy_id,
+        "preset_name": preset_name,
+        "weights_sha256": weights_sha256,
+        "row_count": int(len(norm)),
+        "date_count": date_count,
+        "start_date": pd.Timestamp(norm["date"].min()).strftime("%Y-%m-%d"),
+        "end_date": pd.Timestamp(norm["date"].max()).strftime("%Y-%m-%d"),
+        "parquet_file": parquet_path.name,
+    }
+    meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    return ExportedWeightsArtifact(
+        strategy_id=strategy_id,
+        preset_name=preset_name,
+        parquet_path=parquet_path,
+        meta_path=meta_path,
+        weights_sha256=weights_sha256,
+        row_count=int(len(norm)),
+        date_count=date_count,
+    )

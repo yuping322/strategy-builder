@@ -1,0 +1,34 @@
+strategy_id: example_lowfreq_quality_v1
+family_id: example_lowfreq_quality
+version: "1.0.0"
+track: low_freq
+rebalance_type: periodic
+execution_timing: t_close_to_t1_vwap
+required_data_feeds:
+  - fulla_daily
+max_portfolio_weight: 0.25
+max_single_stock_weight: 0.06
+max_industry_weight: 0.20
+signal_origin: factor
+factor_deps:
+  - factor_id: fc_quality_roe_ttm
+    usage: primary
+  - factor_id: fc_crowding_turnover_gate
+    usage: gate
+presets:
+  compact_10:
+    tranche_divisor: 1
+    description: "Small sleeve preset for 50w-100w capital"
+    params:
+      top_k: 10
+      lookback: 20
+      rebal_every: 20
+      min_adv20: 30000000.0
+  standard_20:
+    tranche_divisor: 2
+    description: "Standard sleeve preset"
+    params:
+      top_k: 20
+      lookback: 20
+      rebal_every: 20
+      min_adv20: 30000000.0
