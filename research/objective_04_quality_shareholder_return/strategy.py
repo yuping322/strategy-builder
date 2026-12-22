@@ -1,4 +1,4 @@
-"""Pure causal quality-stability + crowding-gate strategy (L2a StrategyContract)."""
+"""Pure causal quality-stability + crowding-gate strategy with rank-buffer hysteresis (L2a StrategyContract)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import pandas as pd
 
 
 def build_weights(ctx: Any) -> pd.DataFrame:
-    """Build strictly causal target weights with volatility crowding pre-gate and industry cap."""
+    """Build strictly causal target weights with volatility crowding pre-gate and rank-buffer hysteresis."""
     keep_cols = [
         c
         for c in ("date", "symbol", "close", "adv20", "is_suspended", "industry")
@@ -20,10 +20,12 @@ def build_weights(ctx: Any) -> pd.DataFrame:
     md = md.sort_values(["symbol", "date"])
 
     lookback = int(ctx.preset_params.get("lookback", 40))
-    top_k = int(ctx.preset_params.get("top_k", 10))
-    rebal_every = int(ctx.preset_params.get("rebal_every", 20))
+    top_k = int(ctx.preset_params.get("top_k", 20))
+    rebal_every = int(ctx.preset_params.get("rebal_every", 30))
     min_adv20 = float(ctx.preset_params.get("min_adv20", 30_000_000.0))
     max_vol_pct = float(ctx.preset_params.get("max_vol_pct", 0.80))
+    rank_buffer = int(ctx.preset_params.get("rank_buffer", max(top_k * 10, 200)))
+    max_replace = int(ctx.preset_params.get("max_replace", max(1, top_k // 4)))
 
     grp_close = md.groupby("symbol", sort=False)["close"]
     md["ret_1d"] = grp_close.pct_change()
@@ -55,7 +57,30 @@ def build_weights(ctx: Any) -> pd.DataFrame:
                 if gated.empty:
                     gated = snap
                 gated = gated.sort_values(["score", "symbol"], ascending=[False, True])
-                picked = gated.head(top_k)["symbol"].tolist()
+                ranked_syms = [str(s) for s in gated["symbol"].tolist()]
+                rank_map = {sym: r for r, sym in enumerate(ranked_syms)}
+
+                if not last_weights:
+                    picked = ranked_syms[:top_k]
+                else:
+                    # Causal rank-buffer hysteresis: keep incumbents inside rank_buffer
+                    incumbents = sorted(
+                        [s for s in last_weights if s in rank_map],
+                        key=lambda s: (rank_map[s], s),
+                    )
+                    keep_in_buffer = [s for s in incumbents if rank_map[s] < rank_buffer]
+                    drop_candidates = [s for s in incumbents if rank_map[s] >= rank_buffer]
+
+                    # Cap replacements per rebalance to enforce low-freq turnover budget
+                    n_replace = min(len(drop_candidates), max_replace)
+                    retained = keep_in_buffer + drop_candidates[: len(drop_candidates) - n_replace]
+                    retained = retained[:top_k]
+                    retained_set = set(retained)
+
+                    needed = max(0, top_k - len(retained))
+                    additions = [s for s in ranked_syms if s not in retained_set][:needed]
+                    picked = retained + additions
+
                 if picked:
                     w = 1.0 / len(picked)
                     last_weights = {str(sym): w for sym in picked}

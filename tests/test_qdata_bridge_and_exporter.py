@@ -41,7 +41,7 @@ def test_qdata_lake_loading_and_cli_build_export(tmp_path: Path, capsys) -> None
             "--qdata-root",
             str(lake),
             "--preset",
-            "compact_10",
+            "compact_20",
             "--output-dir",
             str(out_dir),
         ]

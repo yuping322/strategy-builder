@@ -1,6 +1,6 @@
 strategy_id: quality_shareholder_return_v2
 family_id: quality_shareholder_return
-version: "2.0.0"
+version: "2.1.0"
 track: low_freq
 rebalance_type: periodic
 execution_timing: t_close_to_t1_vwap
@@ -16,30 +16,36 @@ factor_deps:
   - factor_id: fc_crowding_vol_gate_20d
     usage: gate
 presets:
-  compact_10:
+  compact_20:
     tranche_divisor: 1
-    description: "Compact 10-stock sleeve for 50w-100w capital"
+    description: "20-stock rank-buffered sleeve (<=5% single stock, low turnover)"
     params:
-      top_k: 10
-      lookback: 40
-      rebal_every: 20
-      min_adv20: 30000000.0
-      max_vol_pct: 0.80
-  standard_20:
-    tranche_divisor: 2
-    description: "Standard 20-stock 2-tranche sleeve"
-    params:
-      top_k: 16
-      lookback: 40
-      rebal_every: 20
-      min_adv20: 30000000.0
-      max_vol_pct: 0.80
-  slow_30d:
-    tranche_divisor: 1
-    description: "Low-turnover 30d rebalance sleeve"
-    params:
-      top_k: 12
+      top_k: 20
       lookback: 40
       rebal_every: 30
       min_adv20: 30000000.0
+      max_vol_pct: 0.80
+      rank_buffer: 250
+      max_replace: 4
+  standard_20:
+    tranche_divisor: 2
+    description: "Standard 20-stock 2-tranche rank-buffered sleeve"
+    params:
+      top_k: 20
+      lookback: 40
+      rebal_every: 25
+      min_adv20: 30000000.0
+      max_vol_pct: 0.80
+      rank_buffer: 300
+      max_replace: 3
+  slow_30d:
+    tranche_divisor: 1
+    description: "Ultra-low-turnover 35d rank-buffered sleeve"
+    params:
+      top_k: 20
+      lookback: 40
+      rebal_every: 35
+      min_adv20: 30000000.0
       max_vol_pct: 0.75
+      rank_buffer: 300
+      max_replace: 3
