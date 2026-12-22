@@ -109,9 +109,11 @@ def _strip_docstrings(tree: ast.AST) -> ast.AST:
     return tree
 
 
-def _card_to_canonical_dict(card: StrategyCard) -> dict[str, Any]:
-    """Canonical StrategyCard JSON dict matching strategy-evaluation v0.3.2 byte-for-byte."""
-    return {
+def _card_to_canonical_dict(
+    card: StrategyCard, *, include_signal_semantics: bool = True
+) -> dict[str, Any]:
+    """Canonical StrategyCard JSON dict matching strategy-evaluation v0.3.3 (and v0.3.2 legacy)."""
+    payload: dict[str, Any] = {
         "strategy_id": card.strategy_id,
         "family_id": card.effective_family_id,
         "version": card.version,
@@ -136,6 +138,9 @@ def _card_to_canonical_dict(card: StrategyCard) -> dict[str, Any]:
             for p in card.presets
         ],
     }
+    if include_signal_semantics:
+        payload["signal_semantics"] = card.signal_semantics
+    return payload
 
 
 def compute_logic_sha256_from_source(
@@ -143,11 +148,14 @@ def compute_logic_sha256_from_source(
     card: StrategyCard,
     *,
     entrypoint_name: str = "build_weights",
+    include_signal_semantics: bool = True,
 ) -> str:
-    """Compute AST-normalized logic_sha256 matching strategy-evaluation v0.3.2."""
+    """Compute AST-normalized logic_sha256 matching strategy-evaluation v0.3.3 (or v0.3.2 when include_signal_semantics=False)."""
     h = hashlib.sha256()
     card_bytes = json.dumps(
-        _card_to_canonical_dict(card), sort_keys=True, separators=(",", ":")
+        _card_to_canonical_dict(card, include_signal_semantics=include_signal_semantics),
+        sort_keys=True,
+        separators=(",", ":"),
     ).encode("utf-8")
     h.update(b"CARD:")
     h.update(card_bytes)
@@ -343,8 +351,15 @@ def export_saa_package(
     if card_errors:
         raise ValueError("Invalid StrategyCard:\n" + "\n".join(card_errors))
 
-    # 3. Compute live canonical logic_sha256 (bit-for-bit aligned with strategy-evaluation v0.3.2)
-    computed_logic_sha = compute_logic_sha256_from_source(source_code, card)
+    # 3. Compute live canonical logic_sha256 (v0.3.3 default + v0.3.2 legacy fallback when signal_semantics=='auto')
+    computed_logic_sha = compute_logic_sha256_from_source(
+        source_code, card, include_signal_semantics=True
+    )
+    legacy_v032_sha = (
+        compute_logic_sha256_from_source(source_code, card, include_signal_semantics=False)
+        if card.signal_semantics == "auto"
+        else None
+    )
 
     # 4. Load & verify strategy-evaluation Passport
     passport = json.loads(Path(passport_path).read_text(encoding="utf-8"))
@@ -373,11 +388,16 @@ def export_saa_package(
                 f"Refusing SAA export: preset {preset!r} is not in passport approved_presets={approved_presets}."
             )
         passport_sha = passport.get("logic_sha256")
-        if verify_hash and passport_sha and str(passport_sha) != computed_logic_sha:
-            raise ValueError(
-                f"Hash drift detected: live strategy+card logic_sha256={computed_logic_sha} "
-                f"does not match passport logic_sha256={passport_sha}. Re-run strategy-eval check."
-            )
+        if verify_hash and passport_sha:
+            accepted_shas = {computed_logic_sha}
+            if legacy_v032_sha is not None:
+                accepted_shas.add(legacy_v032_sha)
+            if str(passport_sha) not in accepted_shas:
+                raise ValueError(
+                    f"Hash drift detected: live strategy+card logic_sha256={computed_logic_sha} "
+                    f"does not match passport logic_sha256={passport_sha}. Re-run strategy-eval check."
+                )
+            computed_logic_sha = str(passport_sha)
         expires_at = passport.get("expires_at")
         if verify_expiry and expires_at:
             exp_dt = _parse_iso_utc(str(expires_at))

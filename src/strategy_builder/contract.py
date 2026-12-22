@@ -1,4 +1,4 @@
-"""Zero-dependency StrategyContract schemas 100% aligned with strategy-evaluation v0.3.2."""
+"""Zero-dependency StrategyContract schemas aligned with strategy-evaluation v0.3.3."""
 
 from __future__ import annotations
 
@@ -19,7 +19,8 @@ ALLOWED_EXECUTION_TIMINGS = (
 )
 ALLOWED_REBALANCE_TYPES = ("periodic", "event")
 ALLOWED_SIGNAL_ORIGINS = ("factor", "non_factor")
-ALLOWED_FACTOR_USAGES = ("primary", "gate")
+ALLOWED_FACTOR_USAGES = ("primary", "gate", "overlay")
+ALLOWED_SIGNAL_SEMANTICS = ("auto", "target_portfolio", "entry_cohort")
 REQUIRED_WEIGHT_COLUMNS = ("date", "symbol", "weight")
 MAX_PRESETS = 3
 
@@ -27,7 +28,7 @@ MAX_PRESETS = 3
 @dataclass(frozen=True)
 class FactorDependency:
     factor_id: str
-    usage: str = "primary"  # "primary" or "gate"
+    usage: str = "primary"  # "primary", "gate", or "overlay"
 
     def validate(self) -> list[str]:
         errs: list[str] = []
@@ -76,6 +77,8 @@ class StrategyCard:
     family_id: str = ""
     version: str = "1.0.0"
     description: str = ""
+    benchmark: str = ""
+    signal_semantics: str = "auto"
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
 
     @property
@@ -107,6 +110,11 @@ class StrategyCard:
             errs.append(
                 f"invalid execution_timing={self.execution_timing!r}; "
                 f"allowed={ALLOWED_EXECUTION_TIMINGS}"
+            )
+        if self.signal_semantics not in ALLOWED_SIGNAL_SEMANTICS:
+            errs.append(
+                f"invalid signal_semantics={self.signal_semantics!r}; "
+                f"allowed={ALLOWED_SIGNAL_SEMANTICS}"
             )
         if not self.required_data_feeds:
             errs.append("required_data_feeds must declare at least one feed")
@@ -223,6 +231,13 @@ def load_strategy_card(card_source: str | Path | dict[str, Any]) -> StrategyCard
         raise TypeError(f"Unsupported card_source type: {type(card_source)!r}")
 
     feeds = raw.get("required_data_feeds") or []
+    sig_def = raw.get("signal_definition") or {}
+    if not isinstance(sig_def, dict):
+        sig_def = {}
+    signal_semantics = str(
+        raw.get("signal_semantics") or sig_def.get("signal_semantics") or "auto"
+    ).strip().lower()
+
     return StrategyCard(
         strategy_id=str(raw.get("strategy_id", "")),
         track=str(raw.get("track", "low_freq")),
@@ -238,6 +253,8 @@ def load_strategy_card(card_source: str | Path | dict[str, Any]) -> StrategyCard
         family_id=str(raw.get("family_id", "")),
         version=str(raw.get("version", "1.0.0")),
         description=str(raw.get("description", "")),
+        benchmark=str(raw.get("benchmark", "") or ""),
+        signal_semantics=signal_semantics,
         raw=raw,
     )
 

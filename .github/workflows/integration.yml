@@ -1,0 +1,37 @@
+name: Cross-Repo Integration (strategy-evaluation)
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 2 * * 0"
+
+jobs:
+  e2e-integration:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout strategy-builder
+        uses: actions/checkout@v6
+        with:
+          path: strategy-builder
+
+      - name: Checkout strategy-evaluation
+        uses: actions/checkout@v6
+        with:
+          repository: yuping322/strategy-evaluation
+          path: strategy-evaluation
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Install strategy-evaluation & strategy-builder
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ./strategy-evaluation
+          pip install -e "./strategy-builder[dev]"
+
+      - name: Run full E2E suite (zero skips expected)
+        working-directory: strategy-builder
+        run: |
+          pytest --cov=strategy_builder --cov-report=term-missing --cov-fail-under=85
+          strategy-builder doctor --repo-root .

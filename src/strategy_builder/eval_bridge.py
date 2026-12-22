@@ -7,6 +7,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -31,13 +32,14 @@ def build_strategy_eval_command(
     market_data_path: str | Path | None = None,
     start_date: str | None = None,
     end_date: str | None = None,
+    benchmark: str | None = None,
     factor_manifest: str | Path | None = None,
     bundle_dir: str | Path | None = None,
     ortho_scope: str = "incremental",
     output_dir: str | Path = "artifacts/strategy_eval",
     ledger_path: str | Path = "var/strategy_eval/trial_ledger.jsonl",
 ) -> list[str]:
-    """Construct exact CLI arguments for `strategy-evaluation` v0.3.2 `check`."""
+    """Construct exact CLI arguments for `strategy-evaluation` v0.3.3 `check`."""
     if bool(entrypoint) == bool(signals_path):
         raise ValueError("Specify exactly one of entrypoint or signals_path")
     if bool(qdata_root) == bool(market_data_path):
@@ -59,6 +61,8 @@ def build_strategy_eval_command(
         cmd.extend(["--start-date", start_date])
     if end_date:
         cmd.extend(["--end-date", end_date])
+    if benchmark:
+        cmd.extend(["--benchmark", benchmark])
     if factor_manifest:
         cmd.extend(["--factor-manifest", str(factor_manifest)])
     if bundle_dir:
@@ -100,7 +104,7 @@ def _discover_passport(output_dir: Path) -> tuple[Path | None, str | None, tuple
 def run_strategy_eval_check(
     *,
     timeout_seconds: float | None = 1800.0,
-    **kwargs,
+    **kwargs: Any,
 ) -> EvalRunResult:
     """Run `strategy-eval check` in an isolated subprocess with timeout and structured parsing."""
     cmd = build_strategy_eval_command(**kwargs)

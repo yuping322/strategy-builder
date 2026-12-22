@@ -1,7 +1,8 @@
-"""Read-only factor_manifest/1.0 loader & validator bridging factor-evaluation -> strategy-builder."""
+"""Read-only factor_manifest/1.0 & 1.1 loader & validator bridging factor-evaluation -> strategy-builder."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -9,7 +10,15 @@ from typing import Any
 
 from strategy_builder.contract import StrategyCard
 
-ALLOWED_ROUTES = ("MAIN_POOL", "GATE_ONLY")
+ALLOWED_ROUTES = ("MAIN_POOL", "GATE_ONLY", "ENTRY_OVERLAY", "REGIME_SCOPED")
+ALLOWED_SCHEMA_VERSIONS = ("factor_manifest/1.0", "factor_manifest/1.1")
+
+
+def compute_manifest_sha256(raw: dict[str, Any]) -> str:
+    """Compute canonical SHA-256 hex digest over manifest payload excluding manifest_sha256."""
+    payload = {k: v for k, v in raw.items() if k != "manifest_sha256"}
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -19,6 +28,11 @@ class AdmittedFactorEntry:
     direction: int
     best_horizon: int
     gate6_pass: bool = True
+    valid_regime: str | None = None
+    eval_window_days: int | None = None
+    icir: float | None = None
+    q_value: float | None = None
+    gate7_retention: float | None = None
 
 
 @dataclass(frozen=True)
@@ -28,6 +42,9 @@ class FactorManifest:
     factor_evaluation_commit: str
     generated_at: str
     factors: dict[str, AdmittedFactorEntry]
+    manifest_sha256: str = ""
+    eval_universe: str = ""
+    source_repo: str = ""
 
     def get_direction(self, factor_id: str) -> int:
         if factor_id not in self.factors:
@@ -42,6 +59,18 @@ class ManifestValidationResult:
     manifest_commit: str | None = None
 
 
+def _opt_float(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    return float(val)
+
+
+def _opt_int(val: Any) -> int | None:
+    if val is None or isinstance(val, bool):
+        return None
+    return int(val)
+
+
 def load_factor_manifest(source: str | Path | dict[str, Any]) -> FactorManifest:
     if isinstance(source, (str, Path)):
         raw = json.loads(Path(source).read_text(encoding="utf-8"))
@@ -50,21 +79,62 @@ def load_factor_manifest(source: str | Path | dict[str, Any]) -> FactorManifest:
     else:
         raise TypeError(f"Unsupported manifest source: {type(source)!r}")
 
+    if not isinstance(raw, dict):
+        raise ValueError(f"Manifest root must be a JSON object, got {type(raw).__name__}")
+
+    schema_version = str(raw.get("schema_version", "factor_manifest/1.0"))
+    if schema_version not in ALLOWED_SCHEMA_VERSIONS:
+        raise ValueError(
+            f"Unsupported manifest schema_version={schema_version!r}; "
+            f"allowed={ALLOWED_SCHEMA_VERSIONS}"
+        )
+
+    declared_sha = str(raw.get("manifest_sha256", "") or "")
+    if declared_sha:
+        actual_sha = compute_manifest_sha256(raw)
+        if declared_sha != actual_sha:
+            raise ValueError(
+                f"Manifest tamper detected: manifest_sha256={declared_sha!r} != actual={actual_sha!r}"
+            )
+
+    raw_factors = raw.get("factors")
+    if raw_factors is None:
+        raw_factors = {}
+    if not isinstance(raw_factors, dict):
+        raise ValueError(f"Manifest 'factors' must be a dict, got {type(raw_factors).__name__}")
+
     factors: dict[str, AdmittedFactorEntry] = {}
-    for fid, info in (raw.get("factors") or {}).items():
+    for fid, info in raw_factors.items():
+        if not isinstance(info, dict):
+            raise ValueError(f"Manifest factor entry {fid!r} must be a dict")
+        raw_dir = info.get("direction", 1)
+        if isinstance(raw_dir, bool) or int(raw_dir) not in (-1, 1):
+            raise ValueError(
+                f"Manifest factor entry {fid!r} has invalid direction={raw_dir!r}; expected -1 or 1"
+            )
         factors[str(fid)] = AdmittedFactorEntry(
             factor_id=str(fid),
             route=str(info.get("route", "MAIN_POOL")),
-            direction=int(info.get("direction", 1)),
+            direction=int(raw_dir),
             best_horizon=int(info.get("best_horizon", 20)),
             gate6_pass=bool(info.get("gate6_pass", True)),
+            valid_regime=(
+                str(info["valid_regime"]) if info.get("valid_regime") is not None else None
+            ),
+            eval_window_days=_opt_int(info.get("eval_window_days")),
+            icir=_opt_float(info.get("icir")),
+            q_value=_opt_float(info.get("q_value")),
+            gate7_retention=_opt_float(info.get("gate7_retention")),
         )
     return FactorManifest(
-        schema_version=str(raw.get("schema_version", "factor_manifest/1.0")),
+        schema_version=schema_version,
         factor_compute_commit=str(raw.get("factor_compute_commit", "")),
         factor_evaluation_commit=str(raw.get("factor_evaluation_commit", "")),
         generated_at=str(raw.get("generated_at", "")),
         factors=factors,
+        manifest_sha256=declared_sha,
+        eval_universe=str(raw.get("eval_universe", "")),
+        source_repo=str(raw.get("source_repo", "")),
     )
 
 
@@ -103,6 +173,10 @@ def validate_card_against_manifest(
         if entry.route == "GATE_ONLY" and dep.usage == "primary":
             reasons.append(
                 f"factor_id={dep.factor_id!r} is GATE_ONLY and cannot be used as usage='primary'"
+            )
+        if entry.route == "ENTRY_OVERLAY" and dep.usage == "primary":
+            reasons.append(
+                f"factor_id={dep.factor_id!r} is ENTRY_OVERLAY and cannot be used as usage='primary'"
             )
 
     return ManifestValidationResult(

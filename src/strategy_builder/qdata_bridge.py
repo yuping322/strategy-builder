@@ -12,6 +12,7 @@ import pandas as pd
 
 ENV_QDATA_ROOT = "QDATA_ROOT"
 LAKE_SUBDIRS = ("", "daily", "quarterly", "meta", "event", "macro")
+_SYMBOL_COL_CANDIDATES = ("symbol", "ts_code", "stock_code", "etf_code", "index_code")
 _YM_RE = re.compile(r"(19\d{2}|20\d{2})[_-](0[1-9]|1[0-2])\b")
 _YQ_RE = re.compile(r"(19\d{2}|20\d{2})[_-]Q([1-4])\b", re.IGNORECASE)
 _YEAR_RE = re.compile(r"(19\d{2}|20\d{2})")
@@ -157,7 +158,7 @@ def load_qdata_table(
     if columns is not None:
         proj_cols = list(
             dict.fromkeys(
-                [*columns, "symbol", "ts_code", "stock_code", "date", "trade_date"]
+                [*columns, *_SYMBOL_COL_CANDIDATES, "date", "trade_date"]
             )
         )
 
@@ -172,7 +173,7 @@ def load_qdata_table(
         )
         df = pd.concat([_read_parquet_projected(f, proj_cols) for f in files], ignore_index=True)
 
-    for col in ("symbol", "ts_code", "stock_code"):
+    for col in _SYMBOL_COL_CANDIDATES:
         if col in df.columns:
             df["symbol"] = df[col].map(canonicalize_a_share_symbol)
             break
@@ -205,14 +206,14 @@ def load_qdata_market_panel(
     warmup_calendar_days: int = 45,
     columns: Sequence[str] | None = None,
 ) -> pd.DataFrame:
-    """Load standardized market panel aligned with strategy-evaluation v0.3.2.
+    """Load standardized market panel (stock_daily / etf_hist / index_daily) aligned with strategy-evaluation v0.3.3.
 
     Supports:
     - Month/quarter/year Parquet partition pruning + optional column projection.
     - Automatic `warmup_calendar_days` lookback before `start_date` so rolling `adv20`
       has no cold-start distortion at the start of the requested window.
-    - Optional causal join with `daily/adj_factor` to attach `adj_factor`, `hfq_close`,
-      and `hfq_open` without modifying raw unadjusted prices.
+    - Optional causal join with `daily/adj_factor` (for `stock_daily`) to attach
+      `adj_factor`, `hfq_close`, and `hfq_open` without modifying raw unadjusted prices.
     """
     fetch_start: pd.Timestamp | None = None
     if start_date is not None:
@@ -249,29 +250,34 @@ def load_qdata_market_panel(
     if "is_limit_down" not in df.columns:
         df["is_limit_down"] = False
     if "industry" not in df.columns:
-        df["industry"] = "UNKNOWN"
+        df["industry"] = "ETF" if "etf" in table_name.lower() else "UNKNOWN"
 
     df = df.sort_values(["symbol", "date"]).reset_index(drop=True)
 
-    # Optional causal join of daily/adj_factor for split/dividend-adjusted analytics
+    # Optional causal join of daily/adj_factor for stock_daily split/dividend-adjusted analytics
     if apply_adj_factor and "adj_factor" not in df.columns:
-        try:
-            adj = load_qdata_table(
-                qdata_root,
-                "adj_factor",
-                start_date=fetch_start,
-                end_date=end_date,
-                as_of=as_of,
-                columns=("symbol", "date", "adj_factor"),
-            )
-        except QDataLakeError:
-            adj = pd.DataFrame()
-        if not adj.empty and "adj_factor" in adj.columns:
-            adj = adj.drop_duplicates(subset=["symbol", "date"], keep="last")
-            df = df.merge(adj[["symbol", "date", "adj_factor"]], on=["symbol", "date"], how="left")
-            df["adj_factor"] = (
-                df.groupby("symbol", sort=False)["adj_factor"].ffill().fillna(1.0)
-            )
+        if table_name == "stock_daily":
+            try:
+                adj = load_qdata_table(
+                    qdata_root,
+                    "adj_factor",
+                    start_date=fetch_start,
+                    end_date=end_date,
+                    as_of=as_of,
+                    columns=("symbol", "date", "adj_factor"),
+                )
+            except QDataLakeError:
+                adj = pd.DataFrame()
+            if not adj.empty and "adj_factor" in adj.columns:
+                adj = adj.drop_duplicates(subset=["symbol", "date"], keep="last")
+                df = df.merge(
+                    adj[["symbol", "date", "adj_factor"]], on=["symbol", "date"], how="left"
+                )
+                df["adj_factor"] = (
+                    df.groupby("symbol", sort=False)["adj_factor"].ffill().fillna(1.0)
+                )
+            else:
+                df["adj_factor"] = 1.0
         else:
             df["adj_factor"] = 1.0
 

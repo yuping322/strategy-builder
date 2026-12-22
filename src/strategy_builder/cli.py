@@ -9,6 +9,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 from strategy_builder.contract import StrategyContext, load_strategy_card
 from strategy_builder.eval_bridge import run_strategy_eval_check
@@ -23,11 +24,11 @@ from strategy_builder.saa_exporter import export_saa_package, verify_zero_extern
 from strategy_builder.weight_exporter import export_target_weights
 
 
-def _load_callable(spec: str):
+def _load_callable(spec: str) -> Any:
     if ":" not in spec:
         raise ValueError(f"Expected 'module.path:callable', got {spec!r}")
     mod_name, attr_name = spec.split(":", 1)
-    obj = importlib.import_module(mod_name)
+    obj: Any = importlib.import_module(mod_name)
     for part in attr_name.split("."):
         obj = getattr(obj, part)
     if not callable(obj):
@@ -41,7 +42,7 @@ def run_doctor(*, repo_root: Path, qdata_root: str | None = None) -> dict[str, o
     qdata_info: dict[str, object] = {"configured": bool(resolved_qdata), "root": resolved_qdata}
     if resolved_qdata:
         root_p = Path(resolved_qdata)
-        for tbl in ("stock_daily", "adj_factor"):
+        for tbl in ("stock_daily", "adj_factor", "etf_hist"):
             try:
                 loc = _resolve_table_dir(root_p, tbl)
                 qdata_info[tbl] = {"ok": True, "path": str(loc)}
@@ -118,6 +119,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_sub.add_argument("--qdata-root", required=True)
     p_sub.add_argument("--start-date", default=None)
     p_sub.add_argument("--end-date", default=None)
+    p_sub.add_argument(
+        "--benchmark",
+        default=None,
+        help="Optional v0.3.3 benchmark override (e.g. CSI300, CSI500, CSI800, CSI1000, CSI1800).",
+    )
     p_sub.add_argument("--factor-manifest", default=None)
     p_sub.add_argument("--bundle-dir", default=None)
     p_sub.add_argument(
@@ -226,6 +232,7 @@ def main(argv: list[str] | None = None) -> int:
             qdata_root=args.qdata_root,
             start_date=args.start_date,
             end_date=args.end_date,
+            benchmark=args.benchmark,
             factor_manifest=args.factor_manifest,
             bundle_dir=args.bundle_dir,
             ortho_scope=args.ortho_scope,

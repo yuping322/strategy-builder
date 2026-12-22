@@ -25,3 +25,18 @@
 
 ## v2.0.0 (2026-12-22)
 - Initial L2a Strategy Construction Layer extraction from legacy `investment-platform`.
+
+## [2.3.0] - 2026-12-22
+
+### Added
+- **strategy-evaluation v0.3.3 & factor_manifest/1.1 Alignment**:
+  - `contract.py`: Added `signal_semantics` (`auto` / `target_portfolio` / `entry_cohort`), `benchmark`, and `overlay` factor usage.
+  - `manifest_loader.py` & `factor_bridge.py`: Added `factor_manifest/1.1` support, `manifest_sha256` tamper verification, `ENTRY_OVERLAY` / `REGIME_SCOPED` routes, and `overlay_columns` isolation.
+  - `eval_bridge.py` & `cli.py`: Added `--benchmark` forwarding for `strategy-eval check` and `etf_hist` reporting in `strategy-builder doctor`.
+  - `saa_exporter.py`: Upgraded canonical `logic_sha256` to match `strategy-evaluation v0.3.3` (`signal_semantics` included) with backward-compatible `v0.3.2` passport fallback when `signal_semantics == "auto"`.
+- **Native ETF / Index Data-Lake Support**:
+  - `qdata_bridge.py`: Added `etf_code` and `index_code` column projection & canonicalization and skipped stock `adj_factor` join on non-stock tables (`etf_hist`). Verified on real 2026 Q2–Q4 `etf_hist` Parquet shards with `objective_06_etf_trend_defense`.
+- **CI Hardening & Cross-Repo Integration**:
+  - Added `.github/workflows/integration.yml` (`workflow_dispatch` + weekly schedule) to run full E2E tests against live `yuping322/strategy-evaluation`.
+  - Added comprehensive unit tests for `eval_bridge.py`, `v0.3.3` contract/manifest/hash parity, and `etf_hist` loading, lifting standalone CI coverage cleanly above 90%.
+

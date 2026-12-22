@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "strategy-builder"
-version = "2.2.0"
-description = "Industrial-grade L2a Strategy Construction Layer bridging quant-data-platform (qdata v3.6), factor-evaluation (factor_manifest/1.0), strategy-evaluation (v0.3.2), and SAA-compliant handover."
+version = "2.3.0"
+description = "Industrial-grade L2a Strategy Construction Layer bridging quant-data-platform (qdata v3.6/v3.7), factor-evaluation (factor_manifest/1.0 & 1.1), strategy-evaluation (v0.3.3), and SAA-compliant handover."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -23,7 +23,7 @@ factors = [
     "factor-compute",
 ]
 eval = [
-    "strategy-evaluation>=0.3.2",
+    "strategy-evaluation>=0.3.3",
 ]
 specialty-data = [
     "akshare>=1.18.21",

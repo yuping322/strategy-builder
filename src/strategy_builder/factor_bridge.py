@@ -2,7 +2,8 @@
 
 Enforces two industrial-grade redlines at runtime:
 1. Every `usage: primary` factor declared in `card.yaml` must exist in
-   `admitted_factors_manifest.json`, have `gate6_pass=True`, and NOT be `GATE_ONLY`.
+   `admitted_factors_manifest.json`, have `gate6_pass=True`, and NOT be
+   `GATE_ONLY` or `ENTRY_OVERLAY`.
 2. Every primary factor column is automatically oriented by its locked manifest
    `direction` (+1 or -1) so strategy code can never accidentally invert sign.
 """
@@ -30,6 +31,7 @@ class OrientedFactorPanel:
     primary_columns: tuple[str, ...]
     gate_columns: tuple[str, ...]
     manifest_commit: str | None
+    overlay_columns: tuple[str, ...] = ()
 
 
 def apply_manifest_directions(
@@ -55,6 +57,7 @@ def apply_manifest_directions(
 
     primary_cols: list[str] = []
     gate_cols: list[str] = []
+    overlay_cols: list[str] = []
 
     for dep in card.factor_deps:
         fid = dep.factor_id
@@ -65,6 +68,8 @@ def apply_manifest_directions(
             oriented_col = f"{fid}__oriented"
             out[oriented_col] = pd.to_numeric(out[fid], errors="coerce") * float(direction)
             primary_cols.append(oriented_col)
+        elif dep.usage == "overlay":
+            overlay_cols.append(fid)
         else:
             gate_cols.append(fid)
 
@@ -74,4 +79,5 @@ def apply_manifest_directions(
         primary_columns=tuple(primary_cols),
         gate_columns=tuple(gate_cols),
         manifest_commit=val.manifest_commit,
+        overlay_columns=tuple(overlay_cols),
     )
