@@ -68,7 +68,7 @@ class SaaExportResult:
 def verify_zero_external_dependencies(source_code: str, filename: str = "<strategy>") -> list[str]:
     """Verify via AST that a strategy module only imports stdlib + numpy/pandas/scipy."""
     errors: list[str] = []
-    stdlib = getattr(sys, "stdlib_module_names", frozenset())
+    stdlib: frozenset[str] = getattr(sys, "stdlib_module_names", frozenset())
     allowed = stdlib | ALLOWED_THIRD_PARTY_MODULES | {"__future__"}
 
     tree = ast.parse(source_code, filename=filename)

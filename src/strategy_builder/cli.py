@@ -241,7 +241,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "export-saa":
         try:
-            res = export_saa_package(
+            export_res = export_saa_package(
                 strategy_path=args.strategy,
                 card_path=args.card,
                 passport_path=args.passport,
@@ -261,14 +261,14 @@ def main(argv: list[str] | None = None) -> int:
             json.dumps(
                 {
                     "exported": True,
-                    "strategy_id": res.strategy_id,
-                    "preset": res.preset,
-                    "verdict": res.verdict,
-                    "logic_sha256": res.logic_sha256,
-                    "weights_sha256": res.weights_sha256,
-                    "strategy_module_path": str(res.strategy_module_path),
-                    "evidence_json_path": str(res.evidence_json_path),
-                    "profile_module_path": str(res.profile_module_path),
+                    "strategy_id": export_res.strategy_id,
+                    "preset": export_res.preset,
+                    "verdict": export_res.verdict,
+                    "logic_sha256": export_res.logic_sha256,
+                    "weights_sha256": export_res.weights_sha256,
+                    "strategy_module_path": str(export_res.strategy_module_path),
+                    "evidence_json_path": str(export_res.evidence_json_path),
+                    "profile_module_path": str(export_res.profile_module_path),
                 },
                 ensure_ascii=False,
             )
