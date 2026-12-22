@@ -3,9 +3,9 @@ requires = ["hatchling>=1.25"]
 build-backend = "hatchling.build"
 
 [project]
-name = "investment-platform-strategy-builder"
-version = "2.0.0"
-description = "L2a Strategy Construction Layer bridging quant-data-platform (qdata v3.6), factor-evaluation (factor_manifest/1.0), and strategy-evaluation (v0.3.2)."
+name = "strategy-builder"
+version = "2.1.0"
+description = "L2a Strategy Construction Layer bridging quant-data-platform (qdata v3.6), factor-evaluation (factor_manifest/1.0), strategy-evaluation (v0.3.2), and SAA-compliant handover."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [

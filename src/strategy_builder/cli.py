@@ -1,4 +1,4 @@
-"""CLI entrypoint for `strategy-builder` (validate / build / submit)."""
+"""CLI entrypoint for `strategy-builder` (validate / build / submit / export-saa)."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from strategy_builder.contract import StrategyContext, load_strategy_card
 from strategy_builder.eval_bridge import run_strategy_eval_check
 from strategy_builder.manifest_loader import load_factor_manifest, validate_card_against_manifest
 from strategy_builder.qdata_bridge import load_qdata_market_panel
+from strategy_builder.saa_exporter import export_saa_package
 from strategy_builder.weight_exporter import export_target_weights
 
 
@@ -59,6 +60,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_sub.add_argument("--ortho-scope", default="incremental", choices=("incremental", "standalone_new_track"))
     p_sub.add_argument("--output-dir", default="artifacts/strategy_eval")
     p_sub.add_argument("--ledger-path", default="var/strategy_eval/trial_ledger.jsonl")
+
+    p_saa = sub.add_parser(
+        "export-saa",
+        help="Export a PASS strategy into a zero-dependency SAA handover bundle.",
+    )
+    p_saa.add_argument("--strategy", required=True, help="Path to strategy.py")
+    p_saa.add_argument("--card", required=True, help="Path to card.yaml")
+    p_saa.add_argument("--passport", required=True, help="Path to <strategy_id>_passport.json")
+    p_saa.add_argument("--preset", default=None, help="Approved preset name (defaults to first approved preset)")
+    p_saa.add_argument("--output-dir", default="out/saa_handover", help="Output directory mirroring SAA repo layout")
+    p_saa.add_argument("--data-window", default="unspecified", help="Evaluated date range string")
+    p_saa.add_argument("--trial-ledger-hash", default="unlinked", help="TrialLedger SHA-256 hash")
+    p_saa.add_argument(
+        "--allow-draft",
+        action="store_true",
+        help="Allow dry-run export even when passport verdict != PASS (marks DRAFT_NOT_ADMITTED).",
+    )
     return parser
 
 
@@ -137,6 +155,39 @@ def main(argv: list[str] | None = None) -> int:
         if proc.stderr:
             print(proc.stderr, end="", file=sys.stderr)
         return proc.returncode
+
+    if args.command == "export-saa":
+        try:
+            res = export_saa_package(
+                strategy_path=args.strategy,
+                card_path=args.card,
+                passport_path=args.passport,
+                output_dir=args.output_dir,
+                preset=args.preset,
+                data_window=args.data_window,
+                trial_ledger_hash=args.trial_ledger_hash,
+                allow_draft=args.allow_draft,
+            )
+        except ValueError as exc:
+            print(json.dumps({"exported": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+            return 2
+        print(
+            json.dumps(
+                {
+                    "exported": True,
+                    "strategy_id": res.strategy_id,
+                    "preset": res.preset,
+                    "verdict": res.verdict,
+                    "logic_sha256": res.logic_sha256,
+                    "weights_sha256": res.weights_sha256,
+                    "strategy_module_path": str(res.strategy_module_path),
+                    "evidence_json_path": str(res.evidence_json_path),
+                    "profile_module_path": str(res.profile_module_path),
+                },
+                ensure_ascii=False,
+            )
+        )
+        return 0
 
     return 1
 
