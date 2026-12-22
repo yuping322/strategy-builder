@@ -20,6 +20,9 @@ def make_synthetic_market_panel(
     n_symbols: int = 20,
     start_date: str = "2024-01-02",
     seed: int = 42,
+    alpha_spread: float = 0.00025,
+    vol_spread: float = 0.0,
+    base_price: float = 15.0,
 ) -> pd.DataFrame:
     """Create a deterministic, PIT-clean A-share market panel compatible with qdata v3.6 & strategy-evaluation."""
     rng = np.random.default_rng(seed)
@@ -29,10 +32,12 @@ def make_synthetic_market_panel(
 
     for i in range(n_symbols):
         sym = f"{600000 + i:06d}.SH" if i % 2 == 0 else f"{1 + i:06d}.SZ"
-        ind = industries[i % len(industries)]
-        drift = 0.0004 + (i % 5) * 0.00025
-        rets = rng.normal(drift, 0.016, size=n_days)
-        close = 15.0 * np.cumprod(1.0 + rets)
+        ind = industries[(i // 5) % len(industries)]
+        tier = i % 5
+        drift = 0.0004 + tier * alpha_spread
+        vol = max(0.006, 0.016 - (tier - 2) * (vol_spread / 2.0))
+        rets = rng.normal(drift, vol, size=n_days)
+        close = base_price * np.cumprod(1.0 + rets)
         open_p = close * (1.0 + rng.normal(0.0, 0.003, size=n_days))
         high_p = np.maximum(open_p, close) * (1.0 + np.abs(rng.normal(0.0, 0.005, size=n_days)))
         low_p = np.minimum(open_p, close) * (1.0 - np.abs(rng.normal(0.0, 0.005, size=n_days)))
@@ -64,9 +69,26 @@ def make_synthetic_market_panel(
     return pd.DataFrame(rows)
 
 
-def write_synthetic_qdata_lake(root: Path, *, n_days: int = 260, n_symbols: int = 24, seed: int = 42) -> Path:
+def write_synthetic_qdata_lake(
+    root: Path,
+    *,
+    n_days: int = 260,
+    n_symbols: int = 24,
+    seed: int = 42,
+    alpha_spread: float = 0.00025,
+    vol_spread: float = 0.0,
+    base_price: float = 15.0,
+) -> Path:
     """Write a qdata v3.6 compliant ZSTD Parquet lake partitioned by year (date32[day])."""
-    panel = make_synthetic_market_panel(n_days=n_days, n_symbols=n_symbols, start_date="2023-01-03", seed=seed)
+    panel = make_synthetic_market_panel(
+        n_days=n_days,
+        n_symbols=n_symbols,
+        start_date="2023-01-03",
+        seed=seed,
+        alpha_spread=alpha_spread,
+        vol_spread=vol_spread,
+        base_price=base_price,
+    )
     daily_dir = root / "market_data" / "daily" / "stock_daily"
     daily_dir.mkdir(parents=True, exist_ok=True)
 
