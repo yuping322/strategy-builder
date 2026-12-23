@@ -68,6 +68,10 @@ class ManifestValidationResult:
     manifest_commit: str | None = None
 
 
+def _as_str(val: Any, default: str = "") -> str:
+    return default if val is None else str(val)
+
+
 def _opt_float(val: Any) -> float | None:
     if val is None or isinstance(val, bool):
         return None
@@ -129,7 +133,7 @@ def load_factor_manifest(source: str | Path | dict[str, Any]) -> FactorManifest:
     if not isinstance(raw, dict):
         raise ValueError(f"Manifest root must be a JSON object, got {type(raw).__name__}")
 
-    schema_version = str(raw.get("schema_version", "factor_manifest/1.0"))
+    schema_version = _as_str(raw.get("schema_version"), "factor_manifest/1.0")
     if schema_version not in ALLOWED_SCHEMA_VERSIONS:
         raise ValueError(
             f"Unsupported manifest schema_version={schema_version!r}; "
@@ -167,7 +171,7 @@ def load_factor_manifest(source: str | Path | dict[str, Any]) -> FactorManifest:
             )
         factors[str(fid)] = AdmittedFactorEntry(
             factor_id=str(fid),
-            route=str(info.get("route", "MAIN_POOL")),
+            route=_as_str(info.get("route"), "MAIN_POOL"),
             direction=direction,
             best_horizon=best_horizon,
             gate6_pass=raw_g6,
@@ -183,13 +187,13 @@ def load_factor_manifest(source: str | Path | dict[str, Any]) -> FactorManifest:
         )
     return FactorManifest(
         schema_version=schema_version,
-        factor_compute_commit=str(raw.get("factor_compute_commit", "")),
-        factor_evaluation_commit=str(raw.get("factor_evaluation_commit", "")),
-        generated_at=str(raw.get("generated_at", "")),
+        factor_compute_commit=_as_str(raw.get("factor_compute_commit"), ""),
+        factor_evaluation_commit=_as_str(raw.get("factor_evaluation_commit"), ""),
+        generated_at=_as_str(raw.get("generated_at"), ""),
         factors=factors,
         manifest_sha256=declared_sha,
-        eval_universe=str(raw.get("eval_universe", "")),
-        source_repo=str(raw.get("source_repo", "")),
+        eval_universe=_as_str(raw.get("eval_universe"), ""),
+        source_repo=_as_str(raw.get("source_repo"), ""),
     )
 
 

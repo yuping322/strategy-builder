@@ -256,7 +256,8 @@ def _build_evidence_payload(
     reviewed_at: str,
 ) -> dict[str, Any]:
     preset_res = _get_preset_result(passport, preset_obj.name)
-    verdict = str(passport.get("verdict", "REJECT"))
+    raw_verdict = passport.get("verdict")
+    verdict = "REJECT" if raw_verdict is None else str(raw_verdict)
     return {
         "schema_version": "1.0",
         "strategy_id": card.strategy_id,
@@ -446,7 +447,8 @@ def export_saa_package(
             f"Passport strategy_id={passport_sid!r} does not match card.strategy_id={card.strategy_id!r}"
         )
 
-    verdict = str(passport.get("verdict", "REJECT"))
+    raw_verdict = passport.get("verdict")
+    verdict = "REJECT" if raw_verdict is None else str(raw_verdict)
     raw_approved = passport.get("approved_presets")
     if raw_approved is None:
         approved_presets: list[str] = []

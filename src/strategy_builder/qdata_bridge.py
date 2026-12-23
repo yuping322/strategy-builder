@@ -291,14 +291,23 @@ def load_qdata_market_panel(
     if df.empty:
         return df.reset_index(drop=True)
 
+    for num_col in ("open", "high", "low", "close", "vwap", "volume", "amount", "adj_factor"):
+        if num_col in df.columns and not pd.api.types.is_numeric_dtype(df[num_col]):
+            df[num_col] = pd.to_numeric(df[num_col], errors="coerce")
     if "open" not in df.columns and "close" in df.columns:
         df["open"] = df["close"]
     if "vwap" not in df.columns and "close" in df.columns:
         df["vwap"] = df["close"]
     if "amount" not in df.columns:
         df["amount"] = 0.0
+    else:
+        df["amount"] = df["amount"].astype(np.float64)
     if "is_suspended" not in df.columns:
-        vol_zero = df["volume"].fillna(0.0) <= 0.0 if "volume" in df.columns else False
+        vol_zero = (
+            df["volume"].astype(np.float64).fillna(0.0) <= 0.0
+            if "volume" in df.columns
+            else False
+        )
         amt_zero = df["amount"].fillna(0.0) <= 0.0
         df["is_suspended"] = vol_zero & amt_zero
     if "is_limit_up" not in df.columns:

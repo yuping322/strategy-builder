@@ -1208,3 +1208,72 @@ def test_round12_yaml_null_strings_mixed_schema_partitions_kwarg_ast_and_factor_
     dup_fdf = pd.DataFrame([["2026-06-01", "000001.SZ", 1.0, 2.0]], columns=["date", "symbol", "f1", "f1"])
     with pytest.raises(ValueError, match="duplicate columns"):
         apply_manifest_directions(dup_fdf, card=card_f, manifest=mf)
+
+
+def test_round13_manifest_null_meta_string_numeric_qdata_null_verdict_and_doctor_missing_strat(
+    tmp_path: Path,
+) -> None:
+    from strategy_builder.cli import run_doctor
+    from strategy_builder.qdata_bridge import load_qdata_market_panel
+    from strategy_builder.saa_exporter import export_saa_package
+
+    # 1. manifest_loader JSON null metadata never coerces to literal "None"
+    mf = load_factor_manifest(
+        {
+            "schema_version": "factor_manifest/1.1",
+            "factor_compute_commit": None,
+            "factor_evaluation_commit": None,
+            "generated_at": None,
+            "eval_universe": None,
+            "source_repo": None,
+            "factors": {},
+        }
+    )
+    assert mf.factor_compute_commit == ""
+    assert mf.factor_evaluation_commit == ""
+    assert mf.generated_at == ""
+    assert mf.eval_universe == ""
+    assert mf.source_repo == ""
+
+    # 2. qdata_bridge coerces string-typed OHLCV/amount columns cleanly to float64
+    qroot = tmp_path / "qdata_r13"
+    sd = qroot / "market_data" / "daily" / "stock_daily"
+    sd.mkdir(parents=True)
+    pd.DataFrame(
+        {
+            "symbol": ["000001.SZ", "000001.SZ"],
+            "date": ["2026-06-01", "2026-06-02"],
+            "close": ["10.0", "10.5"],
+            "volume": ["100000", "200000"],
+            "amount": ["50000000", "60000000"],
+        }
+    ).to_parquet(sd / "2026_06.parquet", index=False)
+    panel = load_qdata_market_panel(qroot, apply_adj_factor=False)
+    assert len(panel) == 2
+    assert panel["amount"].dtype == "float64"
+    assert panel["adv20"].dtype == "float64"
+    assert bool(panel["is_suspended"].any()) is False
+
+    # 3. saa_exporter treats JSON null verdict as "REJECT" (never literal "None")
+    obj04 = Path(__file__).resolve().parents[1] / "research" / "objective_04_quality_shareholder_return"
+    pp_null_v = tmp_path / "null_verdict_passport.json"
+    pp_null_v.write_text(json.dumps({"strategy_id": "quality_shareholder_return_v2", "verdict": None}), encoding="utf-8")
+    res_draft = export_saa_package(
+        strategy_path=obj04 / "strategy.py",
+        card_path=obj04 / "card.yaml",
+        passport_path=pp_null_v,
+        output_dir=tmp_path / "out_null_v",
+        allow_draft=True,
+    )
+    assert res_draft.verdict == "REJECT"
+
+    # 4. run_doctor marks healthy=False when strategy.py is missing
+    obj = tmp_path / "research" / "objective_99_no_strat"
+    obj.mkdir(parents=True)
+    (obj / "card.yaml").write_text(
+        "strategy_id: no_strat_v1\nsignal_origin: non_factor\nrequired_data_feeds: [fulla_daily]\ntranche_divisor: 1\n",
+        encoding="utf-8",
+    )
+    rep = run_doctor(repo_root=tmp_path)
+    assert rep["healthy"] is False
+    assert rep["strategies"][0]["saa_zero_dep_ready"] is False

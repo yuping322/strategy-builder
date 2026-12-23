@@ -86,6 +86,10 @@ def run_doctor(*, repo_root: Path, qdata_root: str | None = None) -> dict[str, o
                     ok = False
                 item["saa_zero_dep_ready"] = len(dep_errs) == 0
                 item["saa_dep_errors"] = dep_errs
+            else:
+                item["saa_zero_dep_ready"] = False
+                item["saa_dep_errors"] = ["strategy.py missing"]
+                ok = False
             strategies.append(item)
 
     return {
