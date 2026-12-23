@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -142,6 +143,16 @@ def run_strategy_eval_check(
     **kwargs: Any,
 ) -> EvalRunResult:
     """Run `strategy-eval check` in an isolated subprocess with timeout and structured parsing."""
+    if timeout_seconds is not None:
+        if (
+            isinstance(timeout_seconds, bool)
+            or not isinstance(timeout_seconds, (int, float))
+            or not math.isfinite(float(timeout_seconds))
+            or float(timeout_seconds) <= 0.0
+        ):
+            raise ValueError(
+                f"timeout_seconds must be a positive finite number or None, got {timeout_seconds!r}"
+            )
     cmd = build_strategy_eval_command(**kwargs)
     out_dir = Path(kwargs.get("output_dir", "artifacts/strategy_eval"))
     before = _snapshot_passports(out_dir)

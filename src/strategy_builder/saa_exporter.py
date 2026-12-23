@@ -108,6 +108,17 @@ def verify_zero_external_dependencies(source_code: str, filename: str = "<strate
                 call_name = fn.attr
             if call_name == "__import__":
                 errors.append(f"{filename}:{node.lineno}: dynamic __import__ call is disallowed in standalone SAA module")
+            elif call_name in {"exec", "eval", "compile"} and (
+                isinstance(fn, ast.Name)
+                or (
+                    isinstance(fn, ast.Attribute)
+                    and isinstance(fn.value, ast.Name)
+                    and fn.value.id in {"builtins", "__builtins__"}
+                )
+            ):
+                errors.append(
+                    f"{filename}:{node.lineno}: dynamic {call_name}() call is disallowed in standalone SAA module"
+                )
             elif call_name == "import_module":
                 target_arg = node.args[0] if node.args else None
                 if target_arg is None:

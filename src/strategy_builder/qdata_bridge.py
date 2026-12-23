@@ -323,6 +323,14 @@ def load_qdata_market_panel(
     - Optional causal join with `daily/adj_factor` (for `stock_daily`) to attach
       `adj_factor`, `hfq_close`, and `hfq_open` without modifying raw unadjusted prices.
     """
+    if (
+        isinstance(warmup_calendar_days, bool)
+        or not isinstance(warmup_calendar_days, int)
+        or warmup_calendar_days < 0
+    ):
+        raise ValueError(
+            f"warmup_calendar_days must be a non-negative integer, got {warmup_calendar_days!r}"
+        )
     fetch_start: pd.Timestamp | None = None
     if start_date is not None:
         req_start = _to_naive_timestamp(start_date)

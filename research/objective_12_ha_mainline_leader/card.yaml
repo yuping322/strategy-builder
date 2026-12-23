@@ -1,0 +1,35 @@
+strategy_id: ha_mainline_leader_inv_v1
+family_id: high_attack_barbell
+version: "1.0.0"
+track: mid_freq
+rebalance_type: periodic
+execution_timing: t_close_to_t1_open
+required_data_feeds:
+  - fulla_daily
+max_portfolio_weight: 0.30
+max_single_stock_weight: 0.10
+max_industry_weight: 0.40
+signal_origin: non_factor
+signal_semantics: target_portfolio
+factor_deps: []
+presets:
+  top10_30d:
+    tranche_divisor: 1
+    description: "Top-10 30d hold single tranche (<=8x turnover, 50W integer-lot safe)"
+    params:
+      top_k: 10
+      rebal_every: 30
+      tranche_divisor: 1
+      min_adv20: 30000000.0
+      max_industry_weight: 0.40
+      warmup_days: 35
+  top20_30d:
+    tranche_divisor: 1
+    description: "Top-20 30d hold single tranche (<=8x turnover, 50W integer-lot safe)"
+    params:
+      top_k: 20
+      rebal_every: 30
+      tranche_divisor: 1
+      min_adv20: 30000000.0
+      max_industry_weight: 0.40
+      warmup_days: 35

@@ -2586,3 +2586,72 @@ def test_round28_bool_symbol_guards_and_manifest_strict_str() -> None:
             assert fn(
                 StrategyContext(market_data=md_bs, as_of=None, preset_params={}, card=None)
             ).empty
+
+
+def test_round29_contract_strict_str_saa_exec_eval_qdata_warmup_and_eval_timeout(
+    tmp_path: Path,
+) -> None:
+    """Round 29: strict string parsing in contract._as_str, exec/eval/compile AST guard
+    in saa_exporter (without false-positiving re.compile), warmup_calendar_days guard in
+    qdata_bridge, and fail-closed timeout_seconds validation in eval_bridge.
+    """
+    from strategy_builder.contract import load_strategy_card
+    from strategy_builder.eval_bridge import run_strategy_eval_check
+    from strategy_builder.qdata_bridge import load_qdata_market_panel
+    from strategy_builder.saa_exporter import verify_zero_external_dependencies
+
+    # 1. contract._as_str rejects non-string scalars (int/float/list)
+    for field, bad_val in [
+        ("strategy_id", 12345),
+        ("version", 1.5),
+        ("benchmark", 300),
+        ("signal_origin", 123),
+    ]:
+        payload = {
+            "strategy_id": "ok_card",
+            "signal_origin": "price_volume",
+            "required_data_feeds": ["fulla_daily"],
+            "tranche_divisor": 1,
+        }
+        payload[field] = bad_val
+        with pytest.raises(ValueError, match="Expected string value"):
+            load_strategy_card(payload)
+
+    with pytest.raises(ValueError, match="Expected string value"):
+        load_strategy_card(
+            {
+                "strategy_id": "ok_card",
+                "signal_origin": "price_volume",
+                "required_data_feeds": ["fulla_daily"],
+                "tranche_divisor": 1,
+                "presets": [{"name": 123, "params": {}}],
+            }
+        )
+
+    # 2. saa_exporter AST blocks exec/eval/compile & builtins.exec, allows re.compile
+    assert verify_zero_external_dependencies("def f():\n    exec('import strategy_builder')\n")
+    assert verify_zero_external_dependencies("def f():\n    return eval('1+1')\n")
+    assert verify_zero_external_dependencies("def f():\n    return compile('1', '<x>', 'eval')\n")
+    assert verify_zero_external_dependencies("import builtins\ndef f():\n    builtins.exec('x=1')\n")
+    assert verify_zero_external_dependencies("import re\nPAT = re.compile(r'^[0-9]+$')\n") == []
+
+    # 3. qdata_bridge rejects bool or negative warmup_calendar_days
+    qroot = tmp_path / "qd_r29"
+    (qroot / "market_data" / "daily" / "stock_daily").mkdir(parents=True)
+    pd.DataFrame(
+        {"date": ["2025-01-02"], "symbol": ["000001.SZ"], "close": [10.0], "amount": [1e7]}
+    ).to_parquet(qroot / "market_data" / "daily" / "stock_daily" / "2025_01.parquet", index=False)
+    for bad_w in (True, False, -5):
+        with pytest.raises(ValueError, match="warmup_calendar_days"):
+            load_qdata_market_panel(qroot, start_date="2025-01-02", warmup_calendar_days=bad_w)
+
+    # 4. eval_bridge rejects bool/non-positive/non-finite timeout_seconds before spawning subprocess
+    for bad_to in (True, False, 0, -5, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="timeout_seconds"):
+            run_strategy_eval_check(
+                entrypoint="mod:fn",
+                card_path=tmp_path / "c.yaml",
+                market_data_path=tmp_path / "m.parquet",
+                output_dir=tmp_path / "o",
+                timeout_seconds=bad_to,
+            )
