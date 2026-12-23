@@ -2271,3 +2271,222 @@ def test_round25_manifest_bool_and_nan_sha_strategy_nonfinite_int_params_and_tem
     (tpl_dir / "bad_tpl.py").write_text("import short_alpha_admission\n", encoding="utf-8")
     errs = scan_ast_redlines(tmp_path)
     assert any("short_alpha_admission" in e for e in errs)
+
+
+def test_round26_safe_float_params_bool_numeric_column_scrub_and_bool_primary_factor_reject(
+    tmp_path: Path,
+) -> None:
+    """Round-26 regressions:
+    1. All 3 research strategies + template tolerate non-numeric string / bool float preset_params.
+    2. qdata_bridge & all 4 strategies scrub boolean-dtype price/amount/adv20 columns to NaN
+       (guarding against Pandas is_numeric_dtype(bool) == True).
+    3. factor_bridge.apply_manifest_directions rejects boolean-dtype primary factor columns.
+    """
+    from research.objective_04_quality_shareholder_return.strategy import build_weights as bw04
+    from research.objective_06_etf_trend_defense.strategy import build_weights as bw06
+    from research.objective_11_ah_relative_value.strategy import build_weights as bw11
+    from research.testing.fixtures import make_synthetic_market_panel
+    from strategy_builder.contract import (
+        StrategyContext,
+        load_strategy_card,
+        validate_target_weights_frame,
+    )
+    from strategy_builder.factor_bridge import apply_manifest_directions
+    from strategy_builder.manifest_loader import load_factor_manifest
+    from strategy_builder.qdata_bridge import load_qdata_market_panel
+    from templates.strategy_template import build_weights as bw_tpl
+
+    panel = make_synthetic_market_panel(n_days=70, n_symbols=12, seed=7)
+
+    # 1. Non-numeric string / bool float preset_params fall back cleanly across all 4 strategies
+    for fn, params in [
+        (bw04, {"min_adv20": "bad", "max_vol_pct": True}),
+        (bw06, {"target_gross": "bad"}),
+        (bw11, {"min_adv20": "bad"}),
+        (bw_tpl, {"min_adv20": "bad"}),
+    ]:
+        w_out, errs = validate_target_weights_frame(
+            fn(StrategyContext(market_data=panel, as_of=None, preset_params=params, card=None))
+        )
+        assert errs == [], f"{fn} failed on bad float params: {errs}"
+        assert not w_out.empty
+
+    # 2. qdata_bridge & strategies scrub bool-dtype close/amount to NaN (never 1.0/True)
+    sd = tmp_path / "qd26" / "market_data" / "daily" / "stock_daily"
+    sd.mkdir(parents=True)
+    pd.DataFrame(
+        {"date": ["2025-01-02"], "symbol": ["000001.SZ"], "close": [True], "amount": [True]}
+    ).to_parquet(sd / "2025_01.parquet", index=False)
+    pnl = load_qdata_market_panel(tmp_path / "qd26", apply_adj_factor=False)
+    assert pd.isna(pnl["close"].iloc[0])
+    assert pd.isna(pnl["amount"].iloc[0])
+
+    bool_md = pd.DataFrame(
+        {
+            "date": pd.date_range("2025-01-02", periods=60),
+            "symbol": ["000001.SZ"] * 60,
+            "close": [True] * 60,
+            "adv20": [True] * 60,
+        }
+    )
+    for fn in (bw04, bw06, bw11, bw_tpl):
+        assert fn(StrategyContext(market_data=bool_md, as_of=None, preset_params={}, card=None)).empty
+
+    # 3. factor_bridge rejects bool-dtype primary factor column
+    card_f = load_strategy_card(
+        {
+            "strategy_id": "fb_bool_r26",
+            "signal_origin": "factor",
+            "required_data_feeds": ["fulla_daily"],
+            "tranche_divisor": 1,
+            "factor_deps": [{"factor_id": "f1", "usage": "primary"}],
+        }
+    )
+    mf = load_factor_manifest(
+        {
+            "schema_version": "factor_manifest/1.1",
+            "factors": {"f1": {"route": "MAIN_POOL", "direction": -1, "best_horizon": 20, "gate6_pass": True}},
+        }
+    )
+    with pytest.raises(ValueError, match="boolean dtype"):
+        apply_manifest_directions(
+            pd.DataFrame({"date": ["2025-01-02"], "symbol": ["000001.SZ"], "f1": [True]}),
+            card=card_f,
+            manifest=mf,
+        )
+
+
+def test_round27_object_bool_scrub_eval_ortho_scope_and_primitives_bool_guards(
+    tmp_path: Path,
+) -> None:
+    """Round 27: object-dtype bool scrubbing across factor_bridge/qdata_bridge/strategies,
+    fail-closed eval_bridge ortho_scope validation, and bool rejection in primitives.
+    """
+    from research.objective_06_etf_trend_defense.strategy import build_weights as bw06
+    from strategy_builder.contract import StrategyContext, load_strategy_card
+    from strategy_builder.eval_bridge import build_strategy_eval_command
+    from strategy_builder.factor_bridge import apply_manifest_directions
+    from strategy_builder.manifest_loader import load_factor_manifest
+    from strategy_builder.primitives import (
+        apply_industry_and_single_cap,
+        apply_rank_buffer,
+        blend_tranche_slots,
+    )
+    from strategy_builder.qdata_bridge import load_qdata_market_panel
+
+    # 1. factor_bridge: object-dtype primary column containing Python bool must be rejected
+    card = load_strategy_card(
+        {
+            "strategy_id": "obj_bool_guard_r27",
+            "signal_origin": "factor",
+            "required_data_feeds": ["fulla_daily"],
+            "tranche_divisor": 1,
+            "factor_deps": [{"factor_id": "f_main", "usage": "primary"}],
+        }
+    )
+    mf = load_factor_manifest(
+        {
+            "schema_version": "factor_manifest/1.1",
+            "factors": {
+                "f_main": {
+                    "route": "MAIN_POOL",
+                    "direction": -1,
+                    "best_horizon": 20,
+                    "gate6_pass": True,
+                }
+            },
+        }
+    )
+    obj_bool_df = pd.DataFrame(
+        {
+            "date": ["2025-01-02", "2025-01-03"],
+            "symbol": ["000001.SZ", "000001.SZ"],
+            "f_main": pd.Series([True, 1.5], dtype=object),
+        }
+    )
+    with pytest.raises(ValueError, match="boolean"):
+        apply_manifest_directions(obj_bool_df, card=card, manifest=mf)
+
+    # 2. eval_bridge: invalid ortho_scope must fail closed
+    with pytest.raises(ValueError, match="ortho_scope"):
+        build_strategy_eval_command(
+            entrypoint="mod:fn",
+            card_path=tmp_path / "card.yaml",
+            market_data_path=tmp_path / "md.parquet",
+            ortho_scope="invalid_scope",
+        )
+
+    # 3. qdata_bridge: object-dtype OHLCV & adj_factor containing Python bools scrub to NaN
+    qroot = tmp_path / "qdata_obj_bool"
+    (qroot / "market_data" / "daily" / "stock_daily").mkdir(parents=True)
+    (qroot / "market_data" / "daily" / "adj_factor").mkdir(parents=True)
+    # Two partitions: bool-typed partition + float-typed partition -> pd.concat yields object-dtype with Python bools
+    pd.DataFrame(
+        {
+            "date": ["2025-01-02"],
+            "symbol": ["000001.SZ"],
+            "close": [True],
+            "open": [False],
+            "amount": [True],
+            "volume": [False],
+        }
+    ).to_parquet(qroot / "market_data" / "daily" / "stock_daily" / "2025_01.parquet", index=False)
+    pd.DataFrame(
+        {
+            "date": ["2025-02-03"],
+            "symbol": ["000001.SZ"],
+            "close": [12.5],
+            "open": [12.0],
+            "amount": [5e7],
+            "volume": [4e6],
+        }
+    ).to_parquet(qroot / "market_data" / "daily" / "stock_daily" / "2025_02.parquet", index=False)
+    pd.DataFrame(
+        {
+            "date": ["2025-01-02"],
+            "symbol": ["000001.SZ"],
+            "adj_factor": [True],
+        }
+    ).to_parquet(qroot / "market_data" / "daily" / "adj_factor" / "2025_01.parquet", index=False)
+    pd.DataFrame(
+        {
+            "date": ["2025-02-03"],
+            "symbol": ["000001.SZ"],
+            "adj_factor": [2.0],
+        }
+    ).to_parquet(qroot / "market_data" / "daily" / "adj_factor" / "2025_02.parquet", index=False)
+
+    panel = load_qdata_market_panel(qroot, table_name="stock_daily", apply_adj_factor=True)
+    assert pd.isna(panel.loc[0, "close"])
+    assert pd.isna(panel.loc[0, "open"])
+    assert pd.isna(panel.loc[0, "amount"])
+    assert float(panel.loc[1, "close"]) == pytest.approx(12.5)
+    assert float(panel.loc[1, "adj_factor"]) == pytest.approx(2.0)
+    assert float(panel.loc[0, "adj_factor"]) == pytest.approx(1.0)
+
+    # 4. primitives: bool rejected for integer control parameters
+    with pytest.raises(ValueError, match="not bool"):
+        apply_rank_buffer(["A", "B"], [], top_k=True, rank_buffer=2, max_replace=1)
+    with pytest.raises(ValueError, match="not bool"):
+        apply_rank_buffer(["A", "B"], ["A"], top_k=1, rank_buffer=True, max_replace=1)
+    with pytest.raises(ValueError, match="not bool"):
+        apply_rank_buffer(["A", "B"], ["A"], top_k=1, rank_buffer=2, max_replace=False)
+    with pytest.raises(ValueError, match="not bool"):
+        apply_industry_and_single_cap({"A": 0.5}, iterations=True)
+    with pytest.raises(ValueError, match="not bool"):
+        blend_tranche_slots([], {"A": 0.5}, tranche_divisor=True)
+
+    # 5. Strategies: object-dtype bool in close/adv20 scrubbed to NaN instead of 1.0
+    dates = pd.bdate_range("2025-01-02", periods=30)
+    md_etf_obj_bool = pd.DataFrame(
+        {
+            "date": dates,
+            "symbol": ["510300.SH"] * 30,
+            "close": pd.Series([True, "bad"] * 15, dtype=object),
+            "adv20": pd.Series([True, "bad"] * 15, dtype=object),
+            "is_suspended": [False] * 30,
+        }
+    )
+    assert bw06(
+        StrategyContext(market_data=md_etf_obj_bool, as_of=None, preset_params={"ma_window": 10}, card=None)
+    ).empty

@@ -77,6 +77,11 @@ def apply_manifest_directions(
         if fid not in out.columns:
             raise KeyError(f"Declared factor column {fid!r} missing from factor_df")
         if dep.usage == "primary":
+            if pd.api.types.is_bool_dtype(out[fid]) or (
+                out[fid].dtype == object
+                and bool(out[fid].map(lambda x: isinstance(x, bool)).any())
+            ):
+                raise ValueError(f"Primary factor column {fid!r} must be numeric, got boolean dtype/values")
             direction = mf.get_direction(fid)
             oriented_col = f"{fid}__oriented"
             vals = pd.to_numeric(out[fid], errors="coerce").replace([float("inf"), float("-inf")], float("nan"))

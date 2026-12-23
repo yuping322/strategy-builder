@@ -32,6 +32,12 @@ def apply_rank_buffer(
     max_replace: int,
 ) -> list[str]:
     """Select up to `top_k` symbols with causal rank-buffer hysteresis and per-rebalance cap."""
+    if (
+        isinstance(top_k, bool)
+        or isinstance(rank_buffer, bool)
+        or isinstance(max_replace, bool)
+    ):
+        raise ValueError("top_k, rank_buffer, and max_replace must be integers, not bool")
     if top_k <= 0 or not ranked_symbols:
         return []
     ranked_unique = _dedupe_preserve_order(ranked_symbols)
@@ -94,6 +100,8 @@ def apply_industry_and_single_cap(
         scale = max_total_weight / total
         weights = {k: v * scale for k, v in weights.items()}
 
+    if isinstance(iterations, bool):
+        raise ValueError("iterations must be an integer, not bool")
     ind_map = industry_map or {}
     for _ in range(max(1, int(iterations))):
         changed = False
@@ -130,6 +138,8 @@ def blend_tranche_slots(
     tranche_divisor: int = 1,
 ) -> tuple[list[dict[str, float]], dict[str, float]]:
     """Rotate `tranche_divisor` staggered portfolio slots and return blended weights."""
+    if isinstance(tranche_divisor, bool):
+        raise ValueError("tranche_divisor must be an integer, not bool")
     divisor = max(1, int(tranche_divisor))
     next_slots = list(slots)
     clean_new: dict[str, float] = {}

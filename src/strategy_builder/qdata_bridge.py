@@ -103,6 +103,23 @@ def _to_naive_timestamp(val: str | int | pd.Timestamp) -> pd.Timestamp:
     return ts.normalize()
 
 
+def _coerce_numeric_series(series: pd.Series) -> pd.Series:
+    """Convert a column to numeric float/int, scrubbing bool-dtype, object-bool, and +/-inf to NaN."""
+    if pd.api.types.is_bool_dtype(series):
+        return pd.Series(np.nan, index=series.index, dtype=np.float64)
+    s = series
+    if s.dtype == object:
+        s = s.where(~s.map(lambda x: isinstance(x, bool)), np.nan)
+        out = pd.to_numeric(s, errors="coerce")
+    elif not pd.api.types.is_numeric_dtype(s):
+        out = pd.to_numeric(s, errors="coerce")
+    else:
+        out = s
+    if pd.api.types.is_float_dtype(out):
+        out = out.replace([float("inf"), float("-inf")], float("nan"))
+    return out
+
+
 def _coerce_bool_series(series: pd.Series) -> pd.Series:
     """Coerce bool, nullable boolean, numeric 0/1, or string true/false flags to strict bool."""
     if pd.api.types.is_bool_dtype(series):
@@ -194,6 +211,18 @@ def _prune_partition_files(
     return kept
 
 
+_NUMERIC_MARKET_COLS: tuple[str, ...] = (
+    "open",
+    "high",
+    "low",
+    "close",
+    "vwap",
+    "volume",
+    "amount",
+    "adj_factor",
+)
+
+
 def _standardize_partition_cols(df: pd.DataFrame) -> pd.DataFrame:
     for col in _SYMBOL_COL_CANDIDATES:
         if col in df.columns:
@@ -203,6 +232,12 @@ def _standardize_partition_cols(df: pd.DataFrame) -> pd.DataFrame:
         if dcol in df.columns:
             df["date"] = _normalize_date_col(df[dcol])
             break
+    for num_col in _NUMERIC_MARKET_COLS:
+        if num_col in df.columns and (
+            pd.api.types.is_bool_dtype(df[num_col])
+            or not pd.api.types.is_numeric_dtype(df[num_col])
+        ):
+            df[num_col] = _coerce_numeric_series(df[num_col])
     return df
 
 
@@ -326,10 +361,7 @@ def load_qdata_market_panel(
 
     for num_col in ("open", "high", "low", "close", "vwap", "volume", "amount", "adj_factor"):
         if num_col in df.columns:
-            if not pd.api.types.is_numeric_dtype(df[num_col]):
-                df[num_col] = pd.to_numeric(df[num_col], errors="coerce")
-            if pd.api.types.is_float_dtype(df[num_col]):
-                df[num_col] = df[num_col].replace([float("inf"), float("-inf")], float("nan"))
+            df[num_col] = _coerce_numeric_series(df[num_col])
     if "open" not in df.columns and "close" in df.columns:
         df["open"] = df["close"]
     if "vwap" not in df.columns and "close" in df.columns:
@@ -384,7 +416,7 @@ def load_qdata_market_panel(
             except QDataLakeError:
                 adj = pd.DataFrame()
             if not adj.empty and {"symbol", "date", "adj_factor"}.issubset(adj.columns):
-                adj["adj_factor"] = pd.to_numeric(adj["adj_factor"], errors="coerce")
+                adj["adj_factor"] = _coerce_numeric_series(adj["adj_factor"])
                 adj = adj.drop_duplicates(subset=["symbol", "date"], keep="last")
                 df = (
                     df.merge(
@@ -405,9 +437,7 @@ def load_qdata_market_panel(
             df["adj_factor"] = 1.0
 
     if "adj_factor" in df.columns:
-        adj_s = pd.to_numeric(df["adj_factor"], errors="coerce").replace(
-            [float("inf"), float("-inf")], float("nan")
-        )
+        adj_s = _coerce_numeric_series(df["adj_factor"])
         df["adj_factor"] = adj_s.where(adj_s > 0.0)
         df["adj_factor"] = df.groupby("symbol", sort=False)["adj_factor"].ffill().fillna(1.0)
     if "adj_factor" in df.columns and "close" in df.columns:

@@ -23,6 +23,9 @@ class EvalRunResult:
     approved_presets: tuple[str, ...] = ()
 
 
+ALLOWED_ORTHO_SCOPES: tuple[str, ...] = ("incremental", "standalone_new_track")
+
+
 def build_strategy_eval_command(
     *,
     entrypoint: str | None = None,
@@ -44,6 +47,10 @@ def build_strategy_eval_command(
         raise ValueError("Specify exactly one of entrypoint or signals_path")
     if bool(qdata_root) == bool(market_data_path):
         raise ValueError("Specify exactly one of qdata_root or market_data_path")
+    if ortho_scope not in ALLOWED_ORTHO_SCOPES:
+        raise ValueError(
+            f"Unsupported ortho_scope={ortho_scope!r}; expected one of {ALLOWED_ORTHO_SCOPES}"
+        )
 
     cmd = [sys.executable, "-m", "strategy_evaluation.cli", "check"]
     if entrypoint:

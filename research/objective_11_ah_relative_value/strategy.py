@@ -59,8 +59,13 @@ def build_weights(ctx: Any) -> pd.DataFrame:
         return pd.DataFrame(columns=["date", "symbol", "weight"])
     for _ncol in ("close", "hfq_close", "adv20"):
         if _ncol in md.columns:
-            if not pd.api.types.is_numeric_dtype(md[_ncol]):
-                md[_ncol] = pd.to_numeric(md[_ncol], errors="coerce")
+            if pd.api.types.is_bool_dtype(md[_ncol]):
+                md[_ncol] = float("nan")
+            elif not pd.api.types.is_numeric_dtype(md[_ncol]):
+                _col_s = md[_ncol]
+                if _col_s.dtype == object:
+                    _col_s = _col_s.where(~_col_s.map(lambda x: isinstance(x, bool)), float("nan"))
+                md[_ncol] = pd.to_numeric(_col_s, errors="coerce")
             md[_ncol] = md[_ncol].astype(float).replace([float("inf"), float("-inf")], float("nan"))
             if _ncol in ("close", "hfq_close"):
                 md[_ncol] = md[_ncol].where(md[_ncol] > 0.0)
@@ -80,8 +85,22 @@ def build_weights(ctx: Any) -> pd.DataFrame:
     short_w = _safe_int("short_window", 5, 1)
     long_w = _safe_int("long_window", 40, 2)
     rebal_every = _safe_int("rebal_every", 15, 1)
-    raw_adv = float(30_000_000.0 if params.get("min_adv20") is None else params["min_adv20"])
-    min_adv20 = raw_adv if math.isfinite(raw_adv) and raw_adv >= 0.0 else 30_000_000.0
+    def _safe_float(key: str, default: float, lo: float | None = None, hi: float | None = None) -> float:
+        val = params.get(key)
+        if val is None or isinstance(val, bool):
+            return default
+        try:
+            f = float(val)
+        except (TypeError, ValueError):
+            return default
+        if not math.isfinite(f):
+            return default
+        if lo is not None and f < lo:
+            f = lo
+        if hi is not None and f > hi:
+            f = hi
+        return f
+    min_adv20 = _safe_float("min_adv20", 30_000_000.0, lo=0.0)
 
     grp = md.groupby("symbol", sort=False)["close"]
     md["ma_short"] = grp.transform(lambda s: s.rolling(short_w, min_periods=short_w).mean())

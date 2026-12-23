@@ -60,8 +60,13 @@ def build_weights(ctx: Any) -> pd.DataFrame:
         return pd.DataFrame(columns=["date", "symbol", "weight"])
     for _ncol in ("close", "hfq_close", "adv20"):
         if _ncol in md.columns:
-            if not pd.api.types.is_numeric_dtype(md[_ncol]):
-                md[_ncol] = pd.to_numeric(md[_ncol], errors="coerce")
+            if pd.api.types.is_bool_dtype(md[_ncol]):
+                md[_ncol] = float("nan")
+            elif not pd.api.types.is_numeric_dtype(md[_ncol]):
+                _col_s = md[_ncol]
+                if _col_s.dtype == object:
+                    _col_s = _col_s.where(~_col_s.map(lambda x: isinstance(x, bool)), float("nan"))
+                md[_ncol] = pd.to_numeric(_col_s, errors="coerce")
             md[_ncol] = md[_ncol].astype(float).replace([float("inf"), float("-inf")], float("nan"))
             if _ncol in ("close", "hfq_close"):
                 md[_ncol] = md[_ncol].where(md[_ncol] > 0.0)
@@ -81,8 +86,22 @@ def build_weights(ctx: Any) -> pd.DataFrame:
     ma_window = _safe_int("ma_window", 30, 2)
     vol_window = _safe_int("vol_window", 20, 2)
     rebal_every = _safe_int("rebal_every", 10, 1)
-    raw_tg = float(0.90 if params.get("target_gross") is None else params["target_gross"])
-    target_gross = min(max(raw_tg, 0.0), 1.0) if math.isfinite(raw_tg) else 0.90
+    def _safe_float(key: str, default: float, lo: float | None = None, hi: float | None = None) -> float:
+        val = params.get(key)
+        if val is None or isinstance(val, bool):
+            return default
+        try:
+            f = float(val)
+        except (TypeError, ValueError):
+            return default
+        if not math.isfinite(f):
+            return default
+        if lo is not None and f < lo:
+            f = lo
+        if hi is not None and f > hi:
+            f = hi
+        return f
+    target_gross = _safe_float("target_gross", 0.90, lo=0.0, hi=1.0)
 
     grp_close = md.groupby("symbol", sort=False)["close"]
     md["ma"] = grp_close.transform(lambda s: s.rolling(ma_window, min_periods=ma_window).mean())

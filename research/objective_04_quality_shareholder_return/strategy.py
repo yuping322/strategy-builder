@@ -68,8 +68,13 @@ def build_weights(ctx: Any) -> pd.DataFrame:
         return pd.DataFrame(columns=["date", "symbol", "weight"])
     for _ncol in ("close", "hfq_close", "adv20"):
         if _ncol in md.columns:
-            if not pd.api.types.is_numeric_dtype(md[_ncol]):
-                md[_ncol] = pd.to_numeric(md[_ncol], errors="coerce")
+            if pd.api.types.is_bool_dtype(md[_ncol]):
+                md[_ncol] = float("nan")
+            elif not pd.api.types.is_numeric_dtype(md[_ncol]):
+                _col_s = md[_ncol]
+                if _col_s.dtype == object:
+                    _col_s = _col_s.where(~_col_s.map(lambda x: isinstance(x, bool)), float("nan"))
+                md[_ncol] = pd.to_numeric(_col_s, errors="coerce")
             md[_ncol] = md[_ncol].astype(float).replace([float("inf"), float("-inf")], float("nan"))
             if _ncol in ("close", "hfq_close"):
                 md[_ncol] = md[_ncol].where(md[_ncol] > 0.0)
@@ -88,10 +93,23 @@ def build_weights(ctx: Any) -> pd.DataFrame:
     lookback = _safe_int("lookback", 40, 1)
     top_k = _safe_int("top_k", 20, 1)
     rebal_every = _safe_int("rebal_every", 30, 1)
-    raw_adv = float(30_000_000.0 if params.get("min_adv20") is None else params["min_adv20"])
-    min_adv20 = raw_adv if math.isfinite(raw_adv) and raw_adv >= 0.0 else 30_000_000.0
-    raw_mvp = float(0.80 if params.get("max_vol_pct") is None else params["max_vol_pct"])
-    max_vol_pct = min(1.0, max(0.0, raw_mvp)) if math.isfinite(raw_mvp) else 0.80
+    def _safe_float(key: str, default: float, lo: float | None = None, hi: float | None = None) -> float:
+        val = params.get(key)
+        if val is None or isinstance(val, bool):
+            return default
+        try:
+            f = float(val)
+        except (TypeError, ValueError):
+            return default
+        if not math.isfinite(f):
+            return default
+        if lo is not None and f < lo:
+            f = lo
+        if hi is not None and f > hi:
+            f = hi
+        return f
+    min_adv20 = _safe_float("min_adv20", 30_000_000.0, lo=0.0)
+    max_vol_pct = _safe_float("max_vol_pct", 0.80, lo=0.0, hi=1.0)
     rank_buffer = _safe_int("rank_buffer", max(top_k * 10, 200), 0)
     max_replace = _safe_int("max_replace", max(1, top_k // 4), 0)
 
