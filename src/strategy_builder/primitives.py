@@ -36,6 +36,9 @@ def apply_rank_buffer(
         isinstance(top_k, bool)
         or isinstance(rank_buffer, bool)
         or isinstance(max_replace, bool)
+        or not isinstance(top_k, int)
+        or not isinstance(rank_buffer, int)
+        or not isinstance(max_replace, int)
     ):
         raise ValueError("top_k, rank_buffer, and max_replace must be integers, not bool")
     if top_k <= 0 or not ranked_symbols:
@@ -100,7 +103,7 @@ def apply_industry_and_single_cap(
         scale = max_total_weight / total
         weights = {k: v * scale for k, v in weights.items()}
 
-    if isinstance(iterations, bool):
+    if isinstance(iterations, bool) or not isinstance(iterations, int):
         raise ValueError("iterations must be an integer, not bool")
     ind_map = industry_map or {}
     for _ in range(max(1, int(iterations))):
@@ -138,7 +141,7 @@ def blend_tranche_slots(
     tranche_divisor: int = 1,
 ) -> tuple[list[dict[str, float]], dict[str, float]]:
     """Rotate `tranche_divisor` staggered portfolio slots and return blended weights."""
-    if isinstance(tranche_divisor, bool):
+    if isinstance(tranche_divisor, bool) or not isinstance(tranche_divisor, int):
         raise ValueError("tranche_divisor must be an integer, not bool")
     divisor = max(1, int(tranche_divisor))
     next_slots = list(slots)

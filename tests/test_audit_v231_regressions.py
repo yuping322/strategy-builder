@@ -2655,3 +2655,47 @@ def test_round29_contract_strict_str_saa_exec_eval_qdata_warmup_and_eval_timeout
                 output_dir=tmp_path / "o",
                 timeout_seconds=bad_to,
             )
+
+
+def test_round30_primitives_strict_int_and_invariants_dynamic_exec_ast_parity(
+    tmp_path: Path,
+) -> None:
+    """Round 30: reject non-int float control params in primitives.py and enforce
+    dynamic exec/eval/compile & non-literal __import__ AST redline parity in
+    scripts/check_research_invariants.py for research/ and templates/.
+    """
+    from scripts.check_research_invariants import scan_ast_redlines
+    from strategy_builder.primitives import (
+        apply_industry_and_single_cap,
+        apply_rank_buffer,
+        blend_tranche_slots,
+    )
+
+    # 1. primitives reject non-int floats cleanly with ValueError
+    with pytest.raises(ValueError, match="must be integers"):
+        apply_rank_buffer(["A", "B"], [], top_k=1.5, rank_buffer=2, max_replace=1)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="must be integers"):
+        apply_rank_buffer(["A", "B"], ["A"], top_k=1, rank_buffer=1.5, max_replace=1)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="must be integers"):
+        apply_rank_buffer(["A", "B"], ["A"], top_k=1, rank_buffer=2, max_replace=1.5)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="must be an integer"):
+        apply_industry_and_single_cap({"A": 0.5}, iterations=1.5)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="must be an integer"):
+        blend_tranche_slots([], {"A": 0.5}, tranche_divisor=1.5)  # type: ignore[arg-type]
+
+    # 2. check_research_invariants.scan_ast_redlines catches exec/eval/compile & non-literal __import__
+    (tmp_path / "research").mkdir()
+    (tmp_path / "templates").mkdir()
+    (tmp_path / "research" / "bad_exec.py").write_text(
+        "def f():\n    exec('import short_alpha_admission')\n", encoding="utf-8"
+    )
+    (tmp_path / "research" / "bad_dyn.py").write_text(
+        "def f(name):\n    return __import__(name)\n", encoding="utf-8"
+    )
+    (tmp_path / "templates" / "ok_re.py").write_text(
+        "import re\nPAT = re.compile(r'^[0-9]+$')\n", encoding="utf-8"
+    )
+    errs = scan_ast_redlines(tmp_path)
+    assert any("bad_exec.py" in e and "exec()" in e for e in errs), errs
+    assert any("bad_dyn.py" in e and "__import__()" in e for e in errs), errs
+    assert not any("ok_re.py" in e for e in errs), errs

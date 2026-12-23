@@ -64,6 +64,7 @@ def scan_ast_redlines(root: Path = ROOT) -> list[str]:
                 elif isinstance(node, ast.Call):
                     fn = node.func
                     call_name = fn.id if isinstance(fn, ast.Name) else (fn.attr if isinstance(fn, ast.Attribute) else "")
+                    is_strategy_tree = rel.parts[0] in {"research", "templates"}
                     if call_name in {"__import__", "import_module"}:
                         target_arg = node.args[0] if node.args else None
                         if target_arg is None:
@@ -75,6 +76,21 @@ def scan_ast_redlines(root: Path = ROOT) -> list[str]:
                             mod = target_arg.value
                             if any(mod == p or mod.startswith(f"{p}.") for p in FORBIDDEN_IMPORT_PREFIXES):
                                 errors.append(f"{rel}: forbidden dynamic cross-repo import {mod!r}")
+                        elif is_strategy_tree:
+                            errors.append(
+                                f"{rel}:{node.lineno}: non-literal dynamic {call_name}() is disallowed in strategy code"
+                            )
+                    elif is_strategy_tree and call_name in {"exec", "eval", "compile"} and (
+                        isinstance(fn, ast.Name)
+                        or (
+                            isinstance(fn, ast.Attribute)
+                            and isinstance(fn.value, ast.Name)
+                            and fn.value.id in {"builtins", "__builtins__"}
+                        )
+                    ):
+                        errors.append(
+                            f"{rel}:{node.lineno}: dynamic {call_name}() call is disallowed in strategy code"
+                        )
     return errors
 
 
