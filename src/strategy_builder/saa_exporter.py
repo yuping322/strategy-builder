@@ -74,6 +74,7 @@ def verify_zero_external_dependencies(source_code: str, filename: str = "<strate
     stdlib: frozenset[str] = getattr(sys, "stdlib_module_names", frozenset())
     allowed = stdlib | ALLOWED_THIRD_PARTY_MODULES | {"__future__"}
 
+    source_code = source_code.lstrip("\ufeff")
     try:
         tree = ast.parse(source_code, filename=filename)
     except SyntaxError as exc:
@@ -193,6 +194,7 @@ def compute_logic_sha256_from_source(
     h.update(b"CARD:")
     h.update(card_bytes)
 
+    source_code = source_code.lstrip("\ufeff")
     mod_tree = ast.parse(source_code)
     fn_node: ast.FunctionDef | None = None
     for node in mod_tree.body:
@@ -234,7 +236,7 @@ def _sanitize_json_value(val: Any) -> Any:
         return None
     if isinstance(val, dict):
         return {k: _sanitize_json_value(v) for k, v in val.items()}
-    if isinstance(val, list):
+    if isinstance(val, (list, tuple)):
         return [_sanitize_json_value(v) for v in val]
     return val
 
@@ -340,6 +342,7 @@ def _render_saa_strategy_module(
         f"passport_issued_at: {_sanitize_docstring_value(passport_issued_at)}\n"
         f'"""\n\n'
     )
+    source_code = source_code.lstrip("\ufeff")
     lines = source_code.splitlines(keepends=True)
     tree = ast.parse(source_code)
     if (
@@ -409,7 +412,7 @@ def export_saa_package(
 ) -> SaaExportResult:
     """Export a strategy-builder strategy into a compliant 3-file SAA handover bundle."""
     strat_file = Path(strategy_path)
-    source_code = strat_file.read_text(encoding="utf-8")
+    source_code = strat_file.read_text(encoding="utf-8-sig")
 
     # 1. Zero-external-dependency AST gate
     dep_errors = verify_zero_external_dependencies(source_code, filename=str(strat_file))
@@ -433,7 +436,7 @@ def export_saa_package(
     )
 
     # 4. Load & verify strategy-evaluation Passport
-    passport = json.loads(Path(passport_path).read_text(encoding="utf-8"))
+    passport = json.loads(Path(passport_path).read_text(encoding="utf-8-sig"))
     if not isinstance(passport, dict):
         raise ValueError(f"Passport JSON root must be an object, got {type(passport).__name__}")
     passport_sid = passport.get("strategy_id")
@@ -554,12 +557,18 @@ def export_saa_package(
         trial_ledger_hash=trial_ledger_hash,
         reviewed_at=reviewed_at,
     )
-    _atomic_write_text(strat_out, rendered_strat)
-    _atomic_write_text(profile_out, _render_saa_profile_stub(card=card, preset_obj=preset_obj))
-    _atomic_write_text(
-        evidence_out,
-        json.dumps(_sanitize_json_value(evidence_payload), ensure_ascii=False, indent=2, allow_nan=False) + "\n",
+    rendered_profile = _render_saa_profile_stub(card=card, preset_obj=preset_obj)
+    try:
+        ast.parse(rendered_profile, filename=str(profile_out))
+    except SyntaxError as exc:
+        raise RuntimeError(f"Rendered SAA profile failed AST gate: {exc}") from exc
+    rendered_evidence = (
+        json.dumps(_sanitize_json_value(evidence_payload), ensure_ascii=False, indent=2, allow_nan=False)
+        + "\n"
     )
+    _atomic_write_text(strat_out, rendered_strat)
+    _atomic_write_text(profile_out, rendered_profile)
+    _atomic_write_text(evidence_out, rendered_evidence)
 
     return SaaExportResult(
         strategy_id=card.strategy_id,

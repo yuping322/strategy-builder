@@ -40,7 +40,7 @@ class FactorDependency:
 
     def validate(self) -> list[str]:
         errs: list[str] = []
-        if not self.factor_id or not isinstance(self.factor_id, str):
+        if not isinstance(self.factor_id, str) or not self.factor_id.strip():
             errs.append("factor_deps entry missing non-empty factor_id")
         if self.usage not in ALLOWED_FACTOR_USAGES:
             errs.append(
@@ -63,15 +63,16 @@ class PresetSpec:
             errs.append("preset missing non-empty name")
         elif not is_safe_identifier(self.name):
             errs.append(f"preset name {self.name!r} contains unsafe path characters")
-        if rebalance_type == "periodic":
-            if (
-                self.tranche_divisor is None
-                or isinstance(self.tranche_divisor, bool)
-                or int(self.tranche_divisor) < 1
-            ):
-                errs.append(
-                    f"preset[{self.name}] periodic strategy requires tranche_divisor >= 1"
-                )
+        if self.tranche_divisor is not None and (
+            isinstance(self.tranche_divisor, bool) or int(self.tranche_divisor) < 1
+        ):
+            errs.append(
+                f"preset[{self.name}] invalid tranche_divisor={self.tranche_divisor!r}; must be integer >= 1"
+            )
+        elif rebalance_type == "periodic" and self.tranche_divisor is None:
+            errs.append(
+                f"preset[{self.name}] periodic strategy requires tranche_divisor >= 1"
+            )
         return errs
 
 
@@ -310,7 +311,7 @@ def _parse_presets(data: dict[str, Any]) -> tuple[PresetSpec, ...]:
 def load_strategy_card(card_source: str | Path | dict[str, Any]) -> StrategyCard:
     if isinstance(card_source, (str, Path)):
         try:
-            loaded = yaml.safe_load(Path(card_source).read_text(encoding="utf-8"))
+            loaded = yaml.safe_load(Path(card_source).read_text(encoding="utf-8-sig"))
         except yaml.YAMLError as exc:
             raise ValueError(f"Malformed YAML in StrategyCard: {exc}") from exc
         raw = {} if loaded is None else loaded
@@ -361,9 +362,23 @@ def _normalize_weights_date_col(series: pd.Series) -> pd.Series:
     if pd.api.types.is_datetime64_any_dtype(series):
         dt_s = pd.to_datetime(series, errors="coerce")
         if isinstance(dt_s.dtype, pd.DatetimeTZDtype):
-            return dt_s.dt.tz_convert("UTC").dt.tz_localize(None)
-        return dt_s
-    return pd.to_datetime(series, errors="coerce", format="mixed", utc=True).dt.tz_localize(None)
+            dt_s = dt_s.dt.tz_convert("UTC").dt.tz_localize(None)
+        return dt_s.dt.normalize()
+    s_str = series.astype("string").str.strip().str.replace(r"^(\d{8})\.0$", r"\1", regex=True)
+    is_ymd8 = s_str.str.fullmatch(r"\d{8}").fillna(False)
+    if bool(is_ymd8.any()):
+        out = pd.Series(pd.NaT, index=series.index, dtype="datetime64[ns]")
+        out.loc[is_ymd8] = pd.to_datetime(s_str.loc[is_ymd8], format="%Y%m%d", errors="coerce")
+        if bool((~is_ymd8).any()):
+            out.loc[~is_ymd8] = pd.to_datetime(
+                s_str.loc[~is_ymd8], errors="coerce", format="mixed", utc=True
+            ).dt.tz_localize(None)
+        return out.dt.normalize()
+    return (
+        pd.to_datetime(s_str, errors="coerce", format="mixed", utc=True)
+        .dt.tz_localize(None)
+        .dt.normalize()
+    )
 
 
 def validate_target_weights_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
@@ -396,6 +411,8 @@ def validate_target_weights_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, list[
         errs.append("target weights contain +/-inf values")
     if (out["weight"] < -1e-12).any():
         errs.append("long-only A-share target weights contain negative values")
+    elif not pd.api.types.is_bool_dtype(out["weight"]):
+        out["weight"] = out["weight"].astype(float).clip(lower=0.0)
     if len(out) == 0 or (out["weight"].abs().sum() == 0.0):
         errs.append("target weights are silently empty or all zero")
     if out.duplicated(subset=["date", "symbol"]).any():

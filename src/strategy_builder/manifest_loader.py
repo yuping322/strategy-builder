@@ -124,7 +124,7 @@ def _parse_target_regimes(val: Any) -> tuple[str, ...]:
 
 def load_factor_manifest(source: str | Path | dict[str, Any]) -> FactorManifest:
     if isinstance(source, (str, Path)):
-        raw = json.loads(Path(source).read_text(encoding="utf-8"))
+        raw = json.loads(Path(source).read_text(encoding="utf-8-sig"))
     elif isinstance(source, dict):
         raw = source
     else:
@@ -214,6 +214,13 @@ def validate_card_against_manifest(
             reasons=(
                 "signal_origin='factor' requires admitted_factors_manifest.json from factor-evaluation",
             ),
+        )
+
+    if not card.factor_deps:
+        return ManifestValidationResult(
+            passed=False,
+            reasons=("signal_origin='factor' requires non-empty factor_deps",),
+            manifest_commit=manifest.factor_evaluation_commit or manifest.factor_compute_commit,
         )
 
     reasons: list[str] = []

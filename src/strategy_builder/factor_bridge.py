@@ -59,7 +59,7 @@ def apply_manifest_directions(
         raise ValueError("factor_df must contain 'date' and 'symbol' columns")
 
     out = factor_df.copy()
-    out["date"] = _normalize_date_col(out["date"])
+    out["date"] = _normalize_date_col(out["date"]).dt.normalize()
     out["symbol"] = out["symbol"].map(canonicalize_a_share_symbol)
     if out["date"].isna().any():
         raise ValueError("factor_df contains NaT/invalid date values")

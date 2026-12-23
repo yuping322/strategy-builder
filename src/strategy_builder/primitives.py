@@ -68,7 +68,10 @@ def apply_industry_and_single_cap(
 ) -> dict[str, float]:
     """Project positive finite weights to satisfy single-stock, industry, and total weight caps."""
     if (
-        not math.isfinite(max_single_weight)
+        isinstance(max_single_weight, bool)
+        or isinstance(max_industry_weight, bool)
+        or isinstance(max_total_weight, bool)
+        or not math.isfinite(max_single_weight)
         or not math.isfinite(max_industry_weight)
         or not math.isfinite(max_total_weight)
         or max_single_weight <= 0.0
@@ -78,6 +81,8 @@ def apply_industry_and_single_cap(
         return {}
     weights: dict[str, float] = {}
     for k, v in raw_weights.items():
+        if isinstance(v, bool):
+            continue
         fv = float(v)
         if math.isfinite(fv) and fv > 0.0:
             weights[str(k)] = fv
@@ -129,6 +134,8 @@ def blend_tranche_slots(
     next_slots = list(slots)
     clean_new: dict[str, float] = {}
     for k, v in new_slot_weights.items():
+        if isinstance(v, bool):
+            continue
         fv = float(v)
         if math.isfinite(fv) and fv > 0.0:
             clean_new[str(k)] = fv
@@ -140,6 +147,8 @@ def blend_tranche_slots(
     inv_n = 1.0 / len(next_slots)
     for slot in next_slots:
         for sym, w in slot.items():
+            if isinstance(w, bool):
+                continue
             fw = float(w)
             if math.isfinite(fw) and fw > 0.0:
                 blended[sym] = blended.get(sym, 0.0) + fw * inv_n

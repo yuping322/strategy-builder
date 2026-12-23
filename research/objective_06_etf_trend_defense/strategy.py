@@ -15,7 +15,7 @@ def build_weights(ctx: Any) -> pd.DataFrame:
     keep_cols = [c for c in ("date", "symbol", "close", "is_suspended") if c in ctx.market_data.columns]
     md = ctx.market_data[keep_cols].copy()
     md["date"] = pd.to_datetime(md["date"])
-    md = md.sort_values(["symbol", "date"])
+    md = md.sort_values(["symbol", "date"]).drop_duplicates(subset=["symbol", "date"], keep="last")
 
     top_k = max(1, int(ctx.preset_params.get("top_k", 6)))
     ma_window = max(2, int(ctx.preset_params.get("ma_window", 30)))

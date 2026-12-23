@@ -10,7 +10,11 @@ import pandas as pd
 
 def build_weights(ctx: Any) -> pd.DataFrame:
     """Build strictly causal target weights with hfq_close support, rank-buffer, industry cap, and tranche blending."""
-    if ctx.market_data.empty or not {"date", "symbol"}.issubset(ctx.market_data.columns):
+    if (
+        ctx.market_data.empty
+        or not {"date", "symbol"}.issubset(ctx.market_data.columns)
+        or not ({"close", "hfq_close"} & set(ctx.market_data.columns))
+    ):
         return pd.DataFrame(columns=["date", "symbol", "weight"])
     keep_cols = [
         c
@@ -19,7 +23,7 @@ def build_weights(ctx: Any) -> pd.DataFrame:
     ]
     md = ctx.market_data[keep_cols].copy()
     md["date"] = pd.to_datetime(md["date"])
-    md = md.sort_values(["symbol", "date"])
+    md = md.sort_values(["symbol", "date"]).drop_duplicates(subset=["symbol", "date"], keep="last")
 
     lookback = max(1, int(ctx.preset_params.get("lookback", 40)))
     top_k = max(1, int(ctx.preset_params.get("top_k", 20)))
@@ -27,7 +31,7 @@ def build_weights(ctx: Any) -> pd.DataFrame:
     min_adv20 = float(ctx.preset_params.get("min_adv20", 30_000_000.0))
     max_vol_pct = min(1.0, max(0.0, float(ctx.preset_params.get("max_vol_pct", 0.80))))
     rank_buffer = int(ctx.preset_params.get("rank_buffer", max(top_k * 10, 200)))
-    max_replace = int(ctx.preset_params.get("max_replace", max(1, top_k // 4)))
+    max_replace = max(0, int(ctx.preset_params.get("max_replace", max(1, top_k // 4))))
 
     card = getattr(ctx, "card", None)
     max_ind = float(getattr(card, "max_industry_weight", 0.20)) if card is not None else 0.20

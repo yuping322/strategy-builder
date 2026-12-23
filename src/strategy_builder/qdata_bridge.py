@@ -13,9 +13,9 @@ import pandas as pd
 ENV_QDATA_ROOT = "QDATA_ROOT"
 LAKE_SUBDIRS = ("", "daily", "quarterly", "meta", "event", "macro")
 _SYMBOL_COL_CANDIDATES = ("symbol", "ts_code", "stock_code", "etf_code", "index_code")
-_YM_RE = re.compile(r"(19\d{2}|20\d{2})[_-](0[1-9]|1[0-2])(?:[^0-9]|$)")
-_YQ_RE = re.compile(r"(19\d{2}|20\d{2})[_-]Q([1-4])(?:[^0-9]|$)", re.IGNORECASE)
-_YEAR_RE = re.compile(r"(19\d{2}|20\d{2})")
+_YM_RE = re.compile(r"(?:^|[^0-9])(19\d{2}|20\d{2})[_-](0[1-9]|1[0-2])(?:[^0-9]|$)")
+_YQ_RE = re.compile(r"(?:^|[^0-9])(19\d{2}|20\d{2})[_-]Q([1-4])(?:[^0-9]|$)", re.IGNORECASE)
+_YEAR_RE = re.compile(r"(?:^|[^0-9])(19\d{2}|20\d{2})(?:[^0-9]|$)")
 
 
 class QDataLakeError(FileNotFoundError):
@@ -47,6 +47,8 @@ def canonicalize_a_share_symbol(raw: object) -> str:
         if left in {"SH", "SZ", "BJ"} and right.isdigit():
             return f"{right}.{left}"
         return s
+    if len(s) == 8 and s[:2] in {"SH", "SZ", "BJ"} and s[2:].isdigit():
+        return f"{s[2:]}.{s[:2]}"
     if s.isdigit() and len(s) == 6:
         if s.startswith(("6", "5", "90")):
             return f"{s}.SH"
@@ -223,8 +225,11 @@ def load_qdata_table(
             all_files, start_date=start_date, end_date=end_date, as_of=as_of
         )
         if not files:
-            return pd.DataFrame(columns=list(columns) if columns is not None else [])
-        df = pd.concat([_read_parquet_projected(f, proj_cols) for f in files], ignore_index=True)
+            empty_cols = list(dict.fromkeys(["date", "symbol", *columns])) if columns is not None else []
+            return pd.DataFrame(columns=empty_cols)
+        parts = [_read_parquet_projected(f, proj_cols) for f in files]
+        non_empty = [p for p in parts if not p.empty]
+        df = pd.concat(non_empty, ignore_index=True) if non_empty else parts[0]
 
     if "date" in df.columns:
         if start_date is not None:
@@ -284,10 +289,13 @@ def load_qdata_market_panel(
                 ]
             )
         return df
-    if "date" in df.columns:
-        df = df[df["date"].notna()]
-    if "symbol" in df.columns:
-        df = df[df["symbol"].astype(str).str.strip() != ""]
+    missing_req = [c for c in ("date", "symbol") if c not in df.columns]
+    if missing_req:
+        raise QDataLakeError(
+            f"qdata table {table_name!r} missing required columns: {missing_req}"
+        )
+    df = df[df["date"].notna()]
+    df = df[df["symbol"].astype(str).str.strip() != ""]
     if df.empty:
         return df.reset_index(drop=True)
 
@@ -298,18 +306,26 @@ def load_qdata_market_panel(
         df["open"] = df["close"]
     if "vwap" not in df.columns and "close" in df.columns:
         df["vwap"] = df["close"]
-    if "amount" not in df.columns:
+    has_amount_col = "amount" in df.columns
+    has_volume_col = "volume" in df.columns
+    if not has_amount_col:
         df["amount"] = 0.0
     else:
-        df["amount"] = df["amount"].astype(np.float64)
-    if "is_suspended" not in df.columns:
-        vol_zero = (
-            df["volume"].astype(np.float64).fillna(0.0) <= 0.0
-            if "volume" in df.columns
-            else False
+        df["amount"] = df["amount"].astype(np.float64).replace(
+            [float("inf"), float("-inf")], float("nan")
         )
-        amt_zero = df["amount"].fillna(0.0) <= 0.0
-        df["is_suspended"] = vol_zero & amt_zero
+    if "is_suspended" not in df.columns:
+        if has_volume_col and has_amount_col:
+            df["is_suspended"] = (
+                (df["volume"].astype(np.float64).fillna(0.0) <= 0.0)
+                & (df["amount"].fillna(0.0) <= 0.0)
+            )
+        elif has_volume_col:
+            df["is_suspended"] = df["volume"].astype(np.float64).fillna(0.0) <= 0.0
+        elif has_amount_col:
+            df["is_suspended"] = df["amount"].fillna(0.0) <= 0.0
+        else:
+            df["is_suspended"] = False
     if "is_limit_up" not in df.columns:
         df["is_limit_up"] = False
     if "is_limit_down" not in df.columns:
@@ -339,7 +355,8 @@ def load_qdata_market_panel(
                 )
             except QDataLakeError:
                 adj = pd.DataFrame()
-            if not adj.empty and "adj_factor" in adj.columns:
+            if not adj.empty and {"symbol", "date", "adj_factor"}.issubset(adj.columns):
+                adj["adj_factor"] = pd.to_numeric(adj["adj_factor"], errors="coerce")
                 adj = adj.drop_duplicates(subset=["symbol", "date"], keep="last")
                 df = (
                     df.merge(
@@ -359,6 +376,12 @@ def load_qdata_market_panel(
         else:
             df["adj_factor"] = 1.0
 
+    if "adj_factor" in df.columns:
+        adj_s = pd.to_numeric(df["adj_factor"], errors="coerce").replace(
+            [float("inf"), float("-inf")], float("nan")
+        )
+        df["adj_factor"] = adj_s.where(adj_s > 0.0)
+        df["adj_factor"] = df.groupby("symbol", sort=False)["adj_factor"].ffill().fillna(1.0)
     if "adj_factor" in df.columns and "close" in df.columns:
         df["hfq_close"] = df["close"].astype(np.float64) * df["adj_factor"].astype(np.float64)
         if "open" in df.columns:

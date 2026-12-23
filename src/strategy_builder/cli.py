@@ -79,13 +79,14 @@ def run_doctor(*, repo_root: Path, qdata_root: str | None = None) -> dict[str, o
             if strat_path.is_file():
                 try:
                     dep_errs = verify_zero_external_dependencies(
-                        strat_path.read_text(encoding="utf-8"), filename=str(strat_path)
+                        strat_path.read_text(encoding="utf-8-sig"), filename=str(strat_path)
                     )
                 except (OSError, UnicodeDecodeError) as exc:
                     dep_errs = [str(exc)]
-                    ok = False
                 item["saa_zero_dep_ready"] = len(dep_errs) == 0
                 item["saa_dep_errors"] = dep_errs
+                if dep_errs:
+                    ok = False
             else:
                 item["saa_zero_dep_ready"] = False
                 item["saa_dep_errors"] = ["strategy.py missing"]

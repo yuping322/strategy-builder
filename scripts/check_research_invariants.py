@@ -41,7 +41,7 @@ def scan_ast_redlines(root: Path = ROOT) -> list[str]:
             continue
         for py_file in sorted(base.rglob("*.py")):
             rel = py_file.relative_to(root)
-            text = py_file.read_text(encoding="utf-8")
+            text = py_file.read_text(encoding="utf-8").lstrip("\ufeff")
             if HARDCODED_PATH_RE.search(text):
                 errors.append(f"{rel}: contains hardcoded personal/local path")
             try:

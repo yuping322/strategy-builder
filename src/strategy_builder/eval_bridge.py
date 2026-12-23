@@ -113,7 +113,7 @@ def _discover_passport(
         return None, None, ()
     pp_path = candidates[0]
     try:
-        data = json.loads(pp_path.read_text(encoding="utf-8"))
+        data = json.loads(pp_path.read_text(encoding="utf-8-sig"))
         if not isinstance(data, dict):
             return pp_path, None, ()
         verdict = str(data.get("verdict")) if data.get("verdict") is not None else None

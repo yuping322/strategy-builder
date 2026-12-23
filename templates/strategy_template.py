@@ -16,7 +16,11 @@ def build_weights(ctx: Any) -> pd.DataFrame:
     - Columns strictly ['date', 'symbol', 'weight'], weight >= 0, daily sum <= 1.0
     - Standalone zero external dependencies (stdlib + numpy/pandas only) for SAA handover
     """
-    if ctx.market_data.empty or not {"date", "symbol"}.issubset(ctx.market_data.columns):
+    if (
+        ctx.market_data.empty
+        or not {"date", "symbol"}.issubset(ctx.market_data.columns)
+        or not ({"close", "hfq_close"} & set(ctx.market_data.columns))
+    ):
         return pd.DataFrame(columns=["date", "symbol", "weight"])
     keep_cols = [
         c
@@ -25,14 +29,14 @@ def build_weights(ctx: Any) -> pd.DataFrame:
     ]
     md = ctx.market_data[keep_cols].copy()
     md["date"] = pd.to_datetime(md["date"])
-    md = md.sort_values(["symbol", "date"])
+    md = md.sort_values(["symbol", "date"]).drop_duplicates(subset=["symbol", "date"], keep="last")
 
     lookback = max(1, int(ctx.preset_params.get("lookback", 40)))
     top_k = max(1, int(ctx.preset_params.get("top_k", 20)))
     rebal_every = max(1, int(ctx.preset_params.get("rebal_every", 30)))
     min_adv20 = float(ctx.preset_params.get("min_adv20", 30_000_000.0))
     rank_buffer = int(ctx.preset_params.get("rank_buffer", max(top_k * 10, 200)))
-    max_replace = int(ctx.preset_params.get("max_replace", max(1, top_k // 5)))
+    max_replace = max(0, int(ctx.preset_params.get("max_replace", max(1, top_k // 5))))
 
     price_col = "hfq_close" if "hfq_close" in md.columns else "close"
     grp = md.groupby("symbol", sort=False)[price_col]

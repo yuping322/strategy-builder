@@ -32,7 +32,13 @@ def check_projects(
     factor_manifest_path: Path | None = None,
 ) -> list[str]:
     errors: list[str] = []
-    manifest = load_factor_manifest(factor_manifest_path) if factor_manifest_path else None
+    manifest = None
+    if factor_manifest_path is not None:
+        try:
+            manifest = load_factor_manifest(factor_manifest_path)
+        except (ValueError, TypeError, OSError) as exc:
+            errors.append(f"factor_manifest ({factor_manifest_path}): {exc}")
+            return errors
     objs = discover_objective_dirs(root)
     if not objs:
         errors.append("No active research/objective_* directories found.")
