@@ -2490,3 +2490,99 @@ def test_round27_object_bool_scrub_eval_ortho_scope_and_primitives_bool_guards(
     assert bw06(
         StrategyContext(market_data=md_etf_obj_bool, as_of=None, preset_params={"ma_window": 10}, card=None)
     ).empty
+
+
+def test_round28_bool_symbol_guards_and_manifest_strict_str() -> None:
+    """Round 28: reject boolean symbols across qdata_bridge, factor_bridge, contract,
+    and all 4 strategies/template; enforce strict string type in manifest_loader._as_str.
+    """
+    from research.objective_04_quality_shareholder_return.strategy import build_weights as bw04
+    from research.objective_06_etf_trend_defense.strategy import build_weights as bw06
+    from research.objective_11_ah_relative_value.strategy import build_weights as bw11
+    from strategy_builder.contract import (
+        StrategyContext,
+        load_strategy_card,
+        validate_target_weights_frame,
+    )
+    from strategy_builder.factor_bridge import apply_manifest_directions
+    from strategy_builder.manifest_loader import load_factor_manifest
+    from strategy_builder.qdata_bridge import canonicalize_a_share_symbol
+    from templates.strategy_template import build_weights as bw_tpl
+
+    # 1. qdata_bridge: bool symbols canonicalize to empty string
+    assert canonicalize_a_share_symbol(True) == ""
+    assert canonicalize_a_share_symbol(False) == ""
+
+    # 2. contract: bool-dtype and object-bool symbols rejected
+    for sym_col in ([True], pd.Series([True], dtype=object)):
+        _, errs = validate_target_weights_frame(
+            pd.DataFrame({"date": ["2025-01-02"], "symbol": sym_col, "weight": [0.5]})
+        )
+        assert any("boolean symbol" in e for e in errs), f"Expected boolean symbol error, got {errs}"
+
+    # 3. factor_bridge: bool symbol rejected via canonicalize_a_share_symbol -> ""
+    card = load_strategy_card(
+        {
+            "strategy_id": "bool_sym_r28",
+            "signal_origin": "factor",
+            "required_data_feeds": ["fulla_daily"],
+            "tranche_divisor": 1,
+            "factor_deps": [{"factor_id": "f_main", "usage": "primary"}],
+        }
+    )
+    mf = load_factor_manifest(
+        {
+            "schema_version": "factor_manifest/1.1",
+            "factors": {
+                "f_main": {
+                    "route": "MAIN_POOL",
+                    "direction": -1,
+                    "best_horizon": 20,
+                    "gate6_pass": True,
+                }
+            },
+        }
+    )
+    df_bs = pd.DataFrame(
+        {
+            "date": ["2025-01-02"],
+            "symbol": pd.Series([True], dtype=object),
+            "f_main": [1.0],
+        }
+    )
+    with pytest.raises(ValueError, match="missing/empty symbol"):
+        apply_manifest_directions(df_bs, card=card, manifest=mf)
+
+    # 4. manifest_loader: non-string valid_regime rejected
+    with pytest.raises(ValueError, match="Expected string"):
+        load_factor_manifest(
+            {
+                "schema_version": "factor_manifest/1.1",
+                "factors": {
+                    "f_main": {
+                        "route": "MAIN_POOL",
+                        "direction": 1,
+                        "best_horizon": 20,
+                        "gate6_pass": True,
+                        "valid_regime": 123,
+                    }
+                },
+            }
+        )
+
+    # 5. All 3 research strategies + template reject bool-dtype & object-bool symbols
+    dates = pd.bdate_range("2025-01-02", periods=60)
+    for sym_vals in ([True] * 60, pd.Series([True, False] * 30, dtype=object)):
+        md_bs = pd.DataFrame(
+            {
+                "date": dates,
+                "symbol": sym_vals,
+                "close": [10.0 + 0.05 * i for i in range(60)],
+                "adv20": [1e8] * 60,
+                "is_suspended": [False] * 60,
+            }
+        )
+        for fn in (bw04, bw06, bw11, bw_tpl):
+            assert fn(
+                StrategyContext(market_data=md_bs, as_of=None, preset_params={}, card=None)
+            ).empty

@@ -69,9 +69,13 @@ class ManifestValidationResult:
 
 
 def _as_str(val: Any, default: str = "") -> str:
+    if val is None:
+        return default
     if isinstance(val, bool):
         raise ValueError(f"Expected string value, got boolean {val!r}")
-    return default if val is None else str(val)
+    if not isinstance(val, str):
+        raise ValueError(f"Expected string value, got {type(val).__name__} {val!r}")
+    return val
 
 
 def _opt_float(val: Any) -> float | None:

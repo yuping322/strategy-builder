@@ -24,7 +24,7 @@ class QDataLakeError(FileNotFoundError):
 
 def canonicalize_a_share_symbol(raw: object) -> str:
     """Normalize symbol formats into canonical '<6-digit>.SH/.SZ/.BJ' (aligned with qdata v3.6)."""
-    if raw is None or raw is pd.NA or raw is pd.NaT:
+    if raw is None or raw is pd.NA or raw is pd.NaT or isinstance(raw, bool):
         return ""
     if isinstance(raw, float) and np.isnan(raw):
         return ""

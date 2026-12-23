@@ -410,6 +410,11 @@ def validate_target_weights_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, list[
         return df, errs
     out = df.copy()
     raw_sym = out["symbol"]
+    if pd.api.types.is_bool_dtype(raw_sym) or (
+        raw_sym.dtype == object
+        and bool(raw_sym.map(lambda x: isinstance(x, bool)).any())
+    ):
+        errs.append("target weights contain boolean symbol values")
     if raw_sym.isna().any() or (raw_sym.astype(str).str.strip() == "").any():
         errs.append("target weights contain missing/empty symbol values")
     out["date"] = _normalize_weights_date_col(out["date"])

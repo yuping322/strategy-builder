@@ -41,6 +41,10 @@ def build_weights(ctx: Any) -> pd.DataFrame:
         else:
             md["date"] = pd.to_datetime(s_dt, errors="coerce", format="mixed")
     md = md[md["date"].notna() & md["symbol"].notna()].copy()
+    if pd.api.types.is_bool_dtype(md["symbol"]):
+        return pd.DataFrame(columns=["date", "symbol", "weight"])
+    if md["symbol"].dtype == object:
+        md = md[~md["symbol"].map(lambda x: isinstance(x, bool))].copy()
     md["symbol"] = md["symbol"].astype(str).str.strip()
     md = md[md["symbol"] != ""]
     md["date"] = md["date"].dt.normalize()
