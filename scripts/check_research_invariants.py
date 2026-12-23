@@ -44,7 +44,11 @@ def scan_ast_redlines(root: Path = ROOT) -> list[str]:
             text = py_file.read_text(encoding="utf-8")
             if HARDCODED_PATH_RE.search(text):
                 errors.append(f"{rel}: contains hardcoded personal/local path")
-            tree = ast.parse(text, filename=str(py_file))
+            try:
+                tree = ast.parse(text, filename=str(py_file))
+            except SyntaxError as exc:
+                errors.append(f"{rel}:{exc.lineno or 1}: syntax error: {exc.msg}")
+                continue
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
                     for alias in node.names:
@@ -57,6 +61,20 @@ def scan_ast_redlines(root: Path = ROOT) -> list[str]:
                     mod = node.module
                     if any(mod == p or mod.startswith(f"{p}.") for p in FORBIDDEN_IMPORT_PREFIXES):
                         errors.append(f"{rel}: forbidden cross-repo import from {mod!r}")
+                elif isinstance(node, ast.Call):
+                    fn = node.func
+                    call_name = fn.id if isinstance(fn, ast.Name) else (fn.attr if isinstance(fn, ast.Attribute) else "")
+                    if call_name in {"__import__", "import_module"}:
+                        target_arg = node.args[0] if node.args else None
+                        if target_arg is None:
+                            for kw in node.keywords:
+                                if kw.arg == "name":
+                                    target_arg = kw.value
+                                    break
+                        if isinstance(target_arg, ast.Constant) and isinstance(target_arg.value, str):
+                            mod = target_arg.value
+                            if any(mod == p or mod.startswith(f"{p}.") for p in FORBIDDEN_IMPORT_PREFIXES):
+                                errors.append(f"{rel}: forbidden dynamic cross-repo import {mod!r}")
     return errors
 
 
@@ -75,7 +93,11 @@ def run_causal_smoke_invariants(root: Path = ROOT) -> list[str]:
         card_path = obj_dir / "card.yaml"
         if not card_path.is_file():
             continue
-        card = load_strategy_card(card_path)
+        try:
+            card = load_strategy_card(card_path)
+        except (ValueError, TypeError, OSError) as exc:
+            errors.append(f"{obj_dir.name}/card.yaml: {exc}")
+            continue
         mod_name = f"research.{obj_dir.name}.strategy"
         try:
             mod = importlib.import_module(mod_name)

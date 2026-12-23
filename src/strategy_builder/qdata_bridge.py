@@ -13,8 +13,8 @@ import pandas as pd
 ENV_QDATA_ROOT = "QDATA_ROOT"
 LAKE_SUBDIRS = ("", "daily", "quarterly", "meta", "event", "macro")
 _SYMBOL_COL_CANDIDATES = ("symbol", "ts_code", "stock_code", "etf_code", "index_code")
-_YM_RE = re.compile(r"(19\d{2}|20\d{2})[_-](0[1-9]|1[0-2])\b")
-_YQ_RE = re.compile(r"(19\d{2}|20\d{2})[_-]Q([1-4])\b", re.IGNORECASE)
+_YM_RE = re.compile(r"(19\d{2}|20\d{2})[_-](0[1-9]|1[0-2])(?:[^0-9]|$)")
+_YQ_RE = re.compile(r"(19\d{2}|20\d{2})[_-]Q([1-4])(?:[^0-9]|$)", re.IGNORECASE)
 _YEAR_RE = re.compile(r"(19\d{2}|20\d{2})")
 
 
@@ -22,8 +22,17 @@ class QDataLakeError(FileNotFoundError):
     """Raised when qdata root or required market_data table cannot be located."""
 
 
-def canonicalize_a_share_symbol(raw: str) -> str:
+def canonicalize_a_share_symbol(raw: object) -> str:
     """Normalize symbol formats into canonical '<6-digit>.SH/.SZ/.BJ' (aligned with qdata v3.6)."""
+    if raw is None or raw is pd.NA or raw is pd.NaT:
+        return ""
+    if isinstance(raw, float) and np.isnan(raw):
+        return ""
+    try:
+        if bool(pd.isna(raw)):
+            return ""
+    except (TypeError, ValueError):
+        pass
     s = str(raw).strip().upper()
     if not s:
         return s
@@ -48,6 +57,8 @@ def canonicalize_a_share_symbol(raw: str) -> str:
 
 
 def _resolve_table_dir(qdata_root: Path, table_name: str) -> Path:
+    if not table_name or ".." in table_name or "/" in table_name or "\\" in table_name:
+        raise QDataLakeError(f"Invalid qdata table_name={table_name!r}")
     candidates: list[Path] = []
     for base in (qdata_root / "market_data", qdata_root):
         for sub in LAKE_SUBDIRS:
@@ -63,13 +74,41 @@ def _resolve_table_dir(qdata_root: Path, table_name: str) -> Path:
     )
 
 
+def _to_naive_timestamp(val: str | pd.Timestamp) -> pd.Timestamp:
+    ts = pd.Timestamp(val)
+    if ts.tzinfo is not None:
+        ts = ts.tz_convert("UTC").tz_localize(None)
+    return ts
+
+
+def _coerce_bool_series(series: pd.Series) -> pd.Series:
+    """Coerce bool, nullable boolean, numeric 0/1, or string true/false flags to strict bool."""
+    if pd.api.types.is_bool_dtype(series):
+        return series.fillna(False).astype(bool)
+    if pd.api.types.is_numeric_dtype(series):
+        return series.fillna(0).astype(float).ne(0.0)
+    s_str = series.astype("string").str.strip().str.lower()
+    true_vals = {"true", "1", "1.0", "yes", "y", "t"}
+    return s_str.isin(true_vals).fillna(False).astype(bool)
+
+
 def _normalize_date_col(series: pd.Series) -> pd.Series:
     if pd.api.types.is_datetime64_any_dtype(series):
-        return pd.to_datetime(series)
-    s_str = series.astype(str).str.strip()
-    if len(s_str) > 0 and s_str.iloc[0].isdigit() and len(s_str.iloc[0]) == 8:
-        return pd.to_datetime(s_str, format="%Y%m%d", errors="coerce")
-    return pd.to_datetime(s_str, errors="coerce")
+        dt_s = pd.to_datetime(series)
+        if isinstance(dt_s.dtype, pd.DatetimeTZDtype):
+            return dt_s.dt.tz_convert("UTC").dt.tz_localize(None)
+        return dt_s
+    s_str = series.astype("string").str.strip().str.replace(r"^(\d{8})\.0$", r"\1", regex=True)
+    is_ymd8 = s_str.str.fullmatch(r"\d{8}").fillna(False)
+    if bool(is_ymd8.any()):
+        out = pd.Series(pd.NaT, index=series.index, dtype="datetime64[ns]")
+        out.loc[is_ymd8] = pd.to_datetime(s_str.loc[is_ymd8], format="%Y%m%d", errors="coerce")
+        if bool((~is_ymd8).any()):
+            out.loc[~is_ymd8] = pd.to_datetime(
+                s_str.loc[~is_ymd8], errors="coerce", format="mixed", utc=True
+            ).dt.tz_localize(None)
+        return out
+    return pd.to_datetime(s_str, errors="coerce", format="mixed", utc=True).dt.tz_localize(None)
 
 
 def _partition_date_bounds(stem: str) -> tuple[pd.Timestamp, pd.Timestamp] | None:
@@ -105,10 +144,10 @@ def _prune_partition_files(
     as_of: str | pd.Timestamp | None = None,
 ) -> list[Path]:
     """Prune Parquet partition files at month/quarter/year granularity."""
-    min_dt = pd.Timestamp(start_date) if start_date is not None else None
-    max_dt = pd.Timestamp(end_date) if end_date is not None else None
+    min_dt = _to_naive_timestamp(start_date) if start_date is not None else None
+    max_dt = _to_naive_timestamp(end_date) if end_date is not None else None
     if as_of is not None:
-        as_of_dt = pd.Timestamp(as_of)
+        as_of_dt = _to_naive_timestamp(as_of)
         max_dt = as_of_dt if max_dt is None else min(max_dt, as_of_dt)
     if min_dt is None and max_dt is None:
         return files
@@ -125,17 +164,29 @@ def _prune_partition_files(
         if max_dt is not None and p_start > max_dt:
             continue
         kept.append(f)
-    return kept or files
+    return kept
+
+
+def _standardize_partition_cols(df: pd.DataFrame) -> pd.DataFrame:
+    for col in _SYMBOL_COL_CANDIDATES:
+        if col in df.columns:
+            df["symbol"] = df[col].map(canonicalize_a_share_symbol)
+            break
+    for dcol in ("date", "trade_date"):
+        if dcol in df.columns:
+            df["date"] = _normalize_date_col(df[dcol])
+            break
+    return df
 
 
 def _read_parquet_projected(path: Path, columns: Sequence[str] | None) -> pd.DataFrame:
     if not columns:
-        return pd.read_parquet(path)
+        return _standardize_partition_cols(pd.read_parquet(path))
     import pyarrow.parquet as pq
 
     avail = set(pq.read_schema(path).names)
     req = [c for c in columns if c in avail]
-    return pd.read_parquet(path, columns=req or None)
+    return _standardize_partition_cols(pd.read_parquet(path, columns=req or None))
 
 
 def load_qdata_table(
@@ -171,25 +222,17 @@ def load_qdata_table(
         files = _prune_partition_files(
             all_files, start_date=start_date, end_date=end_date, as_of=as_of
         )
+        if not files:
+            return pd.DataFrame(columns=list(columns) if columns is not None else [])
         df = pd.concat([_read_parquet_projected(f, proj_cols) for f in files], ignore_index=True)
-
-    for col in _SYMBOL_COL_CANDIDATES:
-        if col in df.columns:
-            df["symbol"] = df[col].map(canonicalize_a_share_symbol)
-            break
-
-    for dcol in ("date", "trade_date"):
-        if dcol in df.columns:
-            df["date"] = _normalize_date_col(df[dcol])
-            break
 
     if "date" in df.columns:
         if start_date is not None:
-            df = df[df["date"] >= pd.Timestamp(start_date)]
+            df = df[df["date"] >= _to_naive_timestamp(start_date)]
         if end_date is not None:
-            df = df[df["date"] <= pd.Timestamp(end_date)]
+            df = df[df["date"] <= _to_naive_timestamp(end_date)]
         if as_of is not None:
-            df = df[df["date"] <= pd.Timestamp(as_of)]
+            df = df[df["date"] <= _to_naive_timestamp(as_of)]
 
     return df.reset_index(drop=True)
 
@@ -217,7 +260,7 @@ def load_qdata_market_panel(
     """
     fetch_start: pd.Timestamp | None = None
     if start_date is not None:
-        req_start = pd.Timestamp(start_date)
+        req_start = _to_naive_timestamp(start_date)
         fetch_start = (
             req_start - pd.Timedelta(days=warmup_calendar_days)
             if warmup_calendar_days > 0
@@ -233,7 +276,20 @@ def load_qdata_market_panel(
         columns=columns,
     )
     if df.empty:
+        if len(df.columns) == 0:
+            return pd.DataFrame(
+                columns=[
+                    "date", "symbol", "open", "close", "vwap", "amount",
+                    "adv20", "is_suspended", "is_limit_up", "is_limit_down", "industry",
+                ]
+            )
         return df
+    if "date" in df.columns:
+        df = df[df["date"].notna()]
+    if "symbol" in df.columns:
+        df = df[df["symbol"].astype(str).str.strip() != ""]
+    if df.empty:
+        return df.reset_index(drop=True)
 
     if "open" not in df.columns and "close" in df.columns:
         df["open"] = df["close"]
@@ -249,10 +305,16 @@ def load_qdata_market_panel(
         df["is_limit_up"] = False
     if "is_limit_down" not in df.columns:
         df["is_limit_down"] = False
+    for flag_col in ("is_suspended", "is_limit_up", "is_limit_down"):
+        df[flag_col] = _coerce_bool_series(df[flag_col])
     if "industry" not in df.columns:
         df["industry"] = "ETF" if "etf" in table_name.lower() else "UNKNOWN"
 
-    df = df.sort_values(["symbol", "date"]).reset_index(drop=True)
+    df = (
+        df.sort_values(["symbol", "date"])
+        .drop_duplicates(subset=["symbol", "date"], keep="last")
+        .reset_index(drop=True)
+    )
 
     # Optional causal join of daily/adj_factor for stock_daily split/dividend-adjusted analytics
     if apply_adj_factor and "adj_factor" not in df.columns:
@@ -270,8 +332,15 @@ def load_qdata_market_panel(
                 adj = pd.DataFrame()
             if not adj.empty and "adj_factor" in adj.columns:
                 adj = adj.drop_duplicates(subset=["symbol", "date"], keep="last")
-                df = df.merge(
-                    adj[["symbol", "date", "adj_factor"]], on=["symbol", "date"], how="left"
+                df = (
+                    df.merge(
+                        adj[["symbol", "date", "adj_factor"]],
+                        on=["symbol", "date"],
+                        how="left",
+                        sort=False,
+                    )
+                    .sort_values(["symbol", "date"])
+                    .reset_index(drop=True)
                 )
                 df["adj_factor"] = (
                     df.groupby("symbol", sort=False)["adj_factor"].ffill().fillna(1.0)
@@ -295,7 +364,7 @@ def load_qdata_market_panel(
 
     # Trim warmup rows back to exact requested start_date
     if start_date is not None:
-        df = df[df["date"] >= pd.Timestamp(start_date)].reset_index(drop=True)
+        df = df[df["date"] >= _to_naive_timestamp(start_date)].reset_index(drop=True)
 
     if compact:
         for col in (
@@ -305,8 +374,6 @@ def load_qdata_market_panel(
             "close",
             "vwap",
             "volume",
-            "amount",
-            "adv20",
             "adj_factor",
             "hfq_close",
             "hfq_open",

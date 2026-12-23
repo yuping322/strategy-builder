@@ -6,6 +6,8 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+from strategy_builder.contract import is_safe_identifier
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -17,6 +19,12 @@ def scaffold_strategy(
     signal_origin: str = "non_factor",
     base_dir: Path | None = None,
 ) -> Path:
+    if not objective_dir_name.isidentifier():
+        raise ValueError(
+            f"objective_dir_name must be a valid Python identifier, got {objective_dir_name!r}"
+        )
+    if not is_safe_identifier(strategy_id):
+        raise ValueError(f"strategy_id {strategy_id!r} contains unsafe path characters")
     root = base_dir or ROOT
     target = root / "research" / objective_dir_name
     tests_dir = target / "tests"
@@ -54,6 +62,7 @@ def scaffold_strategy(
         f"max_single_stock_weight: 0.06\n"
         f"max_industry_weight: 0.20\n"
         f"signal_origin: {signal_origin}\n"
+        f"signal_semantics: target_portfolio\n"
         f"{factor_block}"
         f"presets:\n"
         f"  compact_20:\n"
@@ -116,8 +125,8 @@ def scaffold_strategy(
         "    assert card.validate() == []\n"
         "    panel = make_synthetic_market_panel(n_days=90, n_symbols=16)\n"
         "    preset = card.get_preset()\n"
-        "    ctx1 = StrategyContext(market_data=panel, as_of=panel['date'].max(), preset_params=dict(preset.params), card=card, seed=0)\n"
-        "    ctx2 = StrategyContext(market_data=panel, as_of=panel['date'].max(), preset_params=dict(preset.params), card=card, seed=0)\n"
+        "    ctx1 = StrategyContext(market_data=panel.copy(), as_of=panel['date'].max(), preset_params=dict(preset.params), card=card, seed=0)\n"
+        "    ctx2 = StrategyContext(market_data=panel.copy(), as_of=panel['date'].max(), preset_params=dict(preset.params), card=card, seed=0)\n"
         "    w1, errs = validate_target_weights_frame(build_weights(ctx1))\n"
         "    w2, _ = validate_target_weights_frame(build_weights(ctx2))\n"
         "    assert errs == []\n"

@@ -8,7 +8,19 @@ These primitives implement standard L2a construction patterns:
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
+
+
+def _dedupe_preserve_order(items: Sequence[str]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in items:
+        s = str(item)
+        if s not in seen:
+            seen.add(s)
+            out.append(s)
+    return out
 
 
 def apply_rank_buffer(
@@ -22,12 +34,14 @@ def apply_rank_buffer(
     """Select up to `top_k` symbols with causal rank-buffer hysteresis and per-rebalance cap."""
     if top_k <= 0 or not ranked_symbols:
         return []
-    rank_map = {sym: idx for idx, sym in enumerate(ranked_symbols)}
+    ranked_unique = _dedupe_preserve_order(ranked_symbols)
+    rank_map = {sym: idx for idx, sym in enumerate(ranked_unique)}
     if not incumbents:
-        return list(ranked_symbols[:top_k])
+        return ranked_unique[:top_k]
 
+    inc_unique = _dedupe_preserve_order(incumbents)
     live_incumbents = sorted(
-        [s for s in incumbents if s in rank_map],
+        [s for s in inc_unique if s in rank_map],
         key=lambda s: (rank_map[s], s),
     )
     keep_in_buffer = [s for s in live_incumbents if rank_map[s] < rank_buffer]
@@ -39,7 +53,7 @@ def apply_rank_buffer(
     retained_set = set(retained)
 
     needed = max(0, top_k - len(retained))
-    additions = [s for s in ranked_symbols if s not in retained_set][:needed]
+    additions = [s for s in ranked_unique if s not in retained_set][:needed]
     return retained + additions
 
 
@@ -52,8 +66,21 @@ def apply_industry_and_single_cap(
     max_total_weight: float = 1.0,
     iterations: int = 8,
 ) -> dict[str, float]:
-    """Project positive weights to satisfy single-stock, industry, and total weight caps."""
-    weights = {str(k): float(v) for k, v in raw_weights.items() if float(v) > 0.0}
+    """Project positive finite weights to satisfy single-stock, industry, and total weight caps."""
+    if (
+        not math.isfinite(max_single_weight)
+        or not math.isfinite(max_industry_weight)
+        or not math.isfinite(max_total_weight)
+        or max_single_weight <= 0.0
+        or max_industry_weight <= 0.0
+        or max_total_weight <= 0.0
+    ):
+        return {}
+    weights: dict[str, float] = {}
+    for k, v in raw_weights.items():
+        fv = float(v)
+        if math.isfinite(fv) and fv > 0.0:
+            weights[str(k)] = fv
     if not weights:
         return {}
 
@@ -63,7 +90,7 @@ def apply_industry_and_single_cap(
         weights = {k: v * scale for k, v in weights.items()}
 
     ind_map = industry_map or {}
-    for _ in range(iterations):
+    for _ in range(max(1, int(iterations))):
         changed = False
         # 1. Single-stock cap
         for sym, w in list(weights.items()):
@@ -100,7 +127,12 @@ def blend_tranche_slots(
     """Rotate `tranche_divisor` staggered portfolio slots and return blended weights."""
     divisor = max(1, int(tranche_divisor))
     next_slots = list(slots)
-    next_slots.append({str(k): float(v) for k, v in new_slot_weights.items() if float(v) > 0.0})
+    clean_new: dict[str, float] = {}
+    for k, v in new_slot_weights.items():
+        fv = float(v)
+        if math.isfinite(fv) and fv > 0.0:
+            clean_new[str(k)] = fv
+    next_slots.append(clean_new)
     if len(next_slots) > divisor:
         next_slots = next_slots[-divisor:]
 
@@ -108,6 +140,8 @@ def blend_tranche_slots(
     inv_n = 1.0 / len(next_slots)
     for slot in next_slots:
         for sym, w in slot.items():
-            blended[sym] = blended.get(sym, 0.0) + w * inv_n
+            fw = float(w)
+            if math.isfinite(fw) and fw > 0.0:
+                blended[sym] = blended.get(sym, 0.0) + fw * inv_n
 
     return next_slots, {k: v for k, v in sorted(blended.items()) if v > 1e-12}

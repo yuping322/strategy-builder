@@ -16,6 +16,8 @@ def build_weights(ctx: Any) -> pd.DataFrame:
     - Columns strictly ['date', 'symbol', 'weight'], weight >= 0, daily sum <= 1.0
     - Standalone zero external dependencies (stdlib + numpy/pandas only) for SAA handover
     """
+    if ctx.market_data.empty or not {"date", "symbol"}.issubset(ctx.market_data.columns):
+        return pd.DataFrame(columns=["date", "symbol", "weight"])
     keep_cols = [
         c
         for c in ("date", "symbol", "close", "hfq_close", "adv20", "is_suspended")
@@ -25,28 +27,27 @@ def build_weights(ctx: Any) -> pd.DataFrame:
     md["date"] = pd.to_datetime(md["date"])
     md = md.sort_values(["symbol", "date"])
 
-    lookback = int(ctx.preset_params.get("lookback", 40))
-    top_k = int(ctx.preset_params.get("top_k", 20))
-    rebal_every = int(ctx.preset_params.get("rebal_every", 30))
+    lookback = max(1, int(ctx.preset_params.get("lookback", 40)))
+    top_k = max(1, int(ctx.preset_params.get("top_k", 20)))
+    rebal_every = max(1, int(ctx.preset_params.get("rebal_every", 30)))
     min_adv20 = float(ctx.preset_params.get("min_adv20", 30_000_000.0))
     rank_buffer = int(ctx.preset_params.get("rank_buffer", max(top_k * 10, 200)))
     max_replace = int(ctx.preset_params.get("max_replace", max(1, top_k // 5)))
 
     price_col = "hfq_close" if "hfq_close" in md.columns else "close"
     grp = md.groupby("symbol", sort=False)[price_col]
-    md["ret_1d"] = grp.pct_change()
-    md["mom"] = grp.pct_change(lookback)
+    md["ret_1d"] = grp.pct_change(fill_method=None)
+    md["mom"] = grp.pct_change(lookback, fill_method=None)
     md["vol20"] = md.groupby("symbol", sort=False)["ret_1d"].transform(
         lambda s: s.rolling(20, min_periods=10).std()
     )
-    md["score"] = md["mom"] / (md["vol20"] + 1e-6)
+    md["score"] = (md["mom"] / (md["vol20"] + 1e-6)).replace([float("inf"), float("-inf")], float("nan"))
 
+    dates = sorted(md["date"].unique())
     if "adv20" in md.columns:
         md = md[md["adv20"].fillna(0.0) >= min_adv20]
     if "is_suspended" in md.columns:
-        md = md[~md["is_suspended"].fillna(False)]
-
-    dates = sorted(md["date"].unique())
+        md = md[~md["is_suspended"].fillna(False).astype(bool)]
     rows: list[dict[str, object]] = []
     last_weights: dict[str, float] = {}
 

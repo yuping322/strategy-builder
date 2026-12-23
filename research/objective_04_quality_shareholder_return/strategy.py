@@ -10,6 +10,8 @@ import pandas as pd
 
 def build_weights(ctx: Any) -> pd.DataFrame:
     """Build strictly causal target weights with hfq_close support, rank-buffer, industry cap, and tranche blending."""
+    if ctx.market_data.empty or not {"date", "symbol"}.issubset(ctx.market_data.columns):
+        return pd.DataFrame(columns=["date", "symbol", "weight"])
     keep_cols = [
         c
         for c in ("date", "symbol", "close", "hfq_close", "adv20", "is_suspended", "industry")
@@ -19,16 +21,15 @@ def build_weights(ctx: Any) -> pd.DataFrame:
     md["date"] = pd.to_datetime(md["date"])
     md = md.sort_values(["symbol", "date"])
 
-    lookback = int(ctx.preset_params.get("lookback", 40))
-    top_k = int(ctx.preset_params.get("top_k", 20))
-    rebal_every = int(ctx.preset_params.get("rebal_every", 30))
+    lookback = max(1, int(ctx.preset_params.get("lookback", 40)))
+    top_k = max(1, int(ctx.preset_params.get("top_k", 20)))
+    rebal_every = max(1, int(ctx.preset_params.get("rebal_every", 30)))
     min_adv20 = float(ctx.preset_params.get("min_adv20", 30_000_000.0))
-    max_vol_pct = float(ctx.preset_params.get("max_vol_pct", 0.80))
+    max_vol_pct = min(1.0, max(0.0, float(ctx.preset_params.get("max_vol_pct", 0.80))))
     rank_buffer = int(ctx.preset_params.get("rank_buffer", max(top_k * 10, 200)))
     max_replace = int(ctx.preset_params.get("max_replace", max(1, top_k // 4)))
 
     card = getattr(ctx, "card", None)
-    max_single = float(getattr(card, "max_single_stock_weight", 0.06)) if card is not None else 0.06
     max_ind = float(getattr(card, "max_industry_weight", 0.20)) if card is not None else 0.20
     tranche_divisor = int(ctx.preset_params.get("tranche_divisor", 1))
     if tranche_divisor < 1:
@@ -36,20 +37,19 @@ def build_weights(ctx: Any) -> pd.DataFrame:
 
     price_col = "hfq_close" if "hfq_close" in md.columns else "close"
     grp_px = md.groupby("symbol", sort=False)[price_col]
-    md["ret_1d"] = grp_px.pct_change()
-    md["ret_lb"] = grp_px.pct_change(lookback)
+    md["ret_1d"] = grp_px.pct_change(fill_method=None)
+    md["ret_lb"] = grp_px.pct_change(lookback, fill_method=None)
     md["vol_20d"] = md.groupby("symbol", sort=False)["ret_1d"].transform(
         lambda s: s.rolling(20, min_periods=12).std()
     )
     # Primary causal signal: risk-adjusted trailing stability on split-adjusted prices
-    md["score"] = md["ret_lb"] / (md["vol_20d"] + 1e-6)
+    md["score"] = (md["ret_lb"] / (md["vol_20d"] + 1e-6)).replace([float("inf"), float("-inf")], float("nan"))
 
+    dates = sorted(md["date"].unique())
     if "adv20" in md.columns:
         md = md[md["adv20"].fillna(0.0) >= min_adv20]
     if "is_suspended" in md.columns:
-        md = md[~md["is_suspended"].fillna(False)]
-
-    dates = sorted(md["date"].unique())
+        md = md[~md["is_suspended"].fillna(False).astype(bool)]
     rows: list[dict[str, object]] = []
     last_slot_weights: dict[str, float] = {}
     tranche_slots: list[dict[str, float]] = []
@@ -95,7 +95,7 @@ def build_weights(ctx: Any) -> pd.DataFrame:
                     picked = retained + additions
 
                 if picked:
-                    base_w = min(1.0 / len(picked), max_single) if len(picked) * max_single >= 1.0 else 1.0 / len(picked)
+                    base_w = 1.0 / len(picked)
                     slot_w = {str(sym): base_w for sym in picked}
                     # Enforce industry cap only when universe spans enough real industries to stay invested
                     real_inds = {ind_map.get(s, "UNKNOWN") for s in picked} - {"", "UNKNOWN"}

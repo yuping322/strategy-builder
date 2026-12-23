@@ -12,6 +12,7 @@ import pyarrow.parquet as pq
 
 from strategy_builder.contract import (
     compute_weights_sha256,
+    is_safe_identifier,
     validate_target_weights_frame,
 )
 
@@ -35,6 +36,8 @@ def export_target_weights(
     output_dir: str | Path,
 ) -> ExportedWeightsArtifact:
     """Validate and atomically write target weights to ZSTD Parquet with SHA-256 checksum."""
+    if not is_safe_identifier(strategy_id) or not is_safe_identifier(preset_name):
+        raise ValueError(f"Unsafe path identifier in {strategy_id!r}:{preset_name!r}")
     norm, errs = validate_target_weights_frame(df)
     if errs:
         raise ValueError(
@@ -78,7 +81,9 @@ def export_target_weights(
         "end_date": pd.Timestamp(norm["date"].max()).strftime("%Y-%m-%d"),
         "parquet_file": parquet_path.name,
     }
-    meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    meta_tmp = meta_path.with_suffix(".json.tmp")
+    meta_tmp.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    meta_tmp.replace(meta_path)
 
     return ExportedWeightsArtifact(
         strategy_id=strategy_id,

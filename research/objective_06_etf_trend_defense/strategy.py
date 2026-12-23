@@ -10,29 +10,30 @@ import pandas as pd
 
 def build_weights(ctx: Any) -> pd.DataFrame:
     """Select top trend-positive instruments and weight by inverse trailing volatility."""
+    if ctx.market_data.empty or not {"date", "symbol", "close"}.issubset(ctx.market_data.columns):
+        return pd.DataFrame(columns=["date", "symbol", "weight"])
     keep_cols = [c for c in ("date", "symbol", "close", "is_suspended") if c in ctx.market_data.columns]
     md = ctx.market_data[keep_cols].copy()
     md["date"] = pd.to_datetime(md["date"])
     md = md.sort_values(["symbol", "date"])
 
-    top_k = int(ctx.preset_params.get("top_k", 6))
-    ma_window = int(ctx.preset_params.get("ma_window", 30))
-    vol_window = int(ctx.preset_params.get("vol_window", 20))
-    rebal_every = int(ctx.preset_params.get("rebal_every", 10))
-    target_gross = min(float(ctx.preset_params.get("target_gross", 0.90)), 1.0)
+    top_k = max(1, int(ctx.preset_params.get("top_k", 6)))
+    ma_window = max(2, int(ctx.preset_params.get("ma_window", 30)))
+    vol_window = max(2, int(ctx.preset_params.get("vol_window", 20)))
+    rebal_every = max(1, int(ctx.preset_params.get("rebal_every", 10)))
+    target_gross = min(max(float(ctx.preset_params.get("target_gross", 0.90)), 0.0), 1.0)
 
     grp_close = md.groupby("symbol", sort=False)["close"]
     md["ma"] = grp_close.transform(lambda s: s.rolling(ma_window, min_periods=ma_window).mean())
-    md["ret_1d"] = grp_close.pct_change()
+    md["ret_1d"] = grp_close.pct_change(fill_method=None)
     md["vol"] = md.groupby("symbol", sort=False)["ret_1d"].transform(
         lambda s: s.rolling(vol_window, min_periods=max(5, vol_window // 2)).std()
     )
-    md["trend_ratio"] = md["close"] / (md["ma"] + 1e-9) - 1.0
-
-    if "is_suspended" in md.columns:
-        md = md[~md["is_suspended"].fillna(False)]
+    md["trend_ratio"] = (md["close"] / (md["ma"] + 1e-9) - 1.0).replace([float("inf"), float("-inf")], float("nan"))
 
     dates = sorted(md["date"].unique())
+    if "is_suspended" in md.columns:
+        md = md[~md["is_suspended"].fillna(False).astype(bool)]
     warmup = max(ma_window, vol_window)
     rows: list[dict[str, object]] = []
     last_weights: dict[str, float] = {}

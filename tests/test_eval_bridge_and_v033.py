@@ -111,13 +111,13 @@ def test_run_strategy_eval_check_mocked_success_failure_and_timeout(
 ) -> None:
     out_dir = tmp_path / "eval_out"
     out_dir.mkdir()
-    (out_dir / "demo_passport.json").write_text(
-        json.dumps({"verdict": "PASS", "approved_presets": ["p1", "p2"]}),
-        encoding="utf-8",
-    )
 
     def _fake_ok(cmd: list[str], **kwargs: object) -> SimpleNamespace:
         assert kwargs.get("timeout") == 120.0
+        (out_dir / "demo_passport.json").write_text(
+            json.dumps({"verdict": "PASS", "approved_presets": ["p1", "p2"]}),
+            encoding="utf-8",
+        )
         return SimpleNamespace(returncode=0, stdout='{"verdict": "PASS"}\n', stderr="")
 
     monkeypatch.setattr(subprocess, "run", _fake_ok)

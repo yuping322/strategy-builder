@@ -81,21 +81,44 @@ def build_strategy_eval_command(
     return cmd
 
 
-def _discover_passport(output_dir: Path) -> tuple[Path | None, str | None, tuple[str, ...]]:
+def _snapshot_passports(output_dir: Path) -> dict[Path, int]:
+    if not output_dir.is_dir():
+        return {}
+    return {p.resolve(): p.stat().st_mtime_ns for p in output_dir.glob("*passport*.json")}
+
+
+def _discover_passport(
+    output_dir: Path,
+    *,
+    before_snapshot: dict[Path, int] | None = None,
+) -> tuple[Path | None, str | None, tuple[str, ...]]:
     if not output_dir.is_dir():
         return None, None, ()
-    candidates = sorted(
+    all_candidates = sorted(
         output_dir.glob("*passport*.json"),
-        key=lambda p: p.stat().st_mtime,
+        key=lambda p: p.stat().st_mtime_ns,
         reverse=True,
     )
+    if before_snapshot is not None:
+        fresh = [
+            p
+            for p in all_candidates
+            if p.resolve() not in before_snapshot
+            or p.stat().st_mtime_ns > before_snapshot[p.resolve()]
+        ]
+        candidates = fresh
+    else:
+        candidates = all_candidates
     if not candidates:
         return None, None, ()
     pp_path = candidates[0]
     try:
         data = json.loads(pp_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return pp_path, None, ()
         verdict = str(data.get("verdict")) if data.get("verdict") is not None else None
-        approved = tuple(str(x) for x in (data.get("approved_presets") or ()))
+        raw_approved = data.get("approved_presets")
+        approved = tuple(str(x) for x in raw_approved) if isinstance(raw_approved, list) else ()
         return pp_path, verdict, approved
     except (OSError, ValueError):
         return pp_path, None, ()
@@ -108,6 +131,8 @@ def run_strategy_eval_check(
 ) -> EvalRunResult:
     """Run `strategy-eval check` in an isolated subprocess with timeout and structured parsing."""
     cmd = build_strategy_eval_command(**kwargs)
+    out_dir = Path(kwargs.get("output_dir", "artifacts/strategy_eval"))
+    before = _snapshot_passports(out_dir)
     proc = subprocess.run(
         cmd,
         capture_output=True,
@@ -115,8 +140,7 @@ def run_strategy_eval_check(
         check=False,
         timeout=timeout_seconds,
     )
-    out_dir = Path(kwargs.get("output_dir", "artifacts/strategy_eval"))
-    pp_path, verdict, approved = _discover_passport(out_dir)
+    pp_path, verdict, approved = _discover_passport(out_dir, before_snapshot=before)
     return EvalRunResult(
         returncode=proc.returncode,
         command=tuple(cmd),

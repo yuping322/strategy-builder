@@ -55,7 +55,11 @@ def check_projects(
 
         card_path = obj_dir / "card.yaml"
         if card_path.is_file():
-            card = load_strategy_card(card_path)
+            try:
+                card = load_strategy_card(card_path)
+            except (ValueError, TypeError, OSError) as exc:
+                errors.append(f"{rel}/card.yaml: {exc}")
+                continue
             for err in card.validate():
                 errors.append(f"{rel}/card.yaml: {err}")
             if card.strategy_id in seen_ids:

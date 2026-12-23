@@ -21,6 +21,11 @@ from strategy_builder.manifest_loader import (
     load_factor_manifest,
     validate_card_against_manifest,
 )
+from strategy_builder.qdata_bridge import (
+    _normalize_date_col,
+    _to_naive_timestamp,
+    canonicalize_a_share_symbol,
+)
 
 
 @dataclass(frozen=True)
@@ -47,13 +52,21 @@ def apply_manifest_directions(
     if not val.passed:
         raise ValueError("Card failed factor manifest validation: " + "; ".join(val.reasons))
 
+    if factor_df.columns.duplicated().any():
+        dups = factor_df.columns[factor_df.columns.duplicated()].tolist()
+        raise ValueError(f"factor_df contains duplicate columns: {dups}")
     if not {"date", "symbol"}.issubset(factor_df.columns):
         raise ValueError("factor_df must contain 'date' and 'symbol' columns")
 
     out = factor_df.copy()
-    out["date"] = pd.to_datetime(out["date"])
+    out["date"] = _normalize_date_col(out["date"])
+    out["symbol"] = out["symbol"].map(canonicalize_a_share_symbol)
+    if out["date"].isna().any():
+        raise ValueError("factor_df contains NaT/invalid date values")
+    if (out["symbol"] == "").any():
+        raise ValueError("factor_df contains missing/empty symbol values")
     if as_of is not None:
-        out = out[out["date"] <= pd.Timestamp(as_of)].copy()
+        out = out[out["date"] <= _to_naive_timestamp(as_of)].copy()
 
     primary_cols: list[str] = []
     gate_cols: list[str] = []
@@ -66,14 +79,22 @@ def apply_manifest_directions(
         if dep.usage == "primary":
             direction = mf.get_direction(fid)
             oriented_col = f"{fid}__oriented"
-            out[oriented_col] = pd.to_numeric(out[fid], errors="coerce") * float(direction)
-            primary_cols.append(oriented_col)
+            vals = pd.to_numeric(out[fid], errors="coerce").replace([float("inf"), float("-inf")], float("nan"))
+            out[oriented_col] = vals * float(direction)
+            if oriented_col not in primary_cols:
+                primary_cols.append(oriented_col)
         elif dep.usage == "overlay":
-            overlay_cols.append(fid)
+            if fid not in overlay_cols:
+                overlay_cols.append(fid)
         else:
-            gate_cols.append(fid)
+            if fid not in gate_cols:
+                gate_cols.append(fid)
 
-    out = out.sort_values(["symbol", "date"]).reset_index(drop=True)
+    out = (
+        out.sort_values(["symbol", "date"])
+        .drop_duplicates(subset=["symbol", "date"], keep="last")
+        .reset_index(drop=True)
+    )
     return OrientedFactorPanel(
         frame=out,
         primary_columns=tuple(primary_cols),

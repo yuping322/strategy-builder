@@ -24,6 +24,8 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import math
+import pprint
 import sys
 import textwrap
 from dataclasses import dataclass
@@ -47,6 +49,7 @@ FORBIDDEN_FRAMEWORK_MODULES: frozenset[str] = frozenset(
         "short_alpha_admission_extensions",
         "akshare",
         "tushare",
+        "importlib",
     }
 )
 
@@ -71,7 +74,10 @@ def verify_zero_external_dependencies(source_code: str, filename: str = "<strate
     stdlib: frozenset[str] = getattr(sys, "stdlib_module_names", frozenset())
     allowed = stdlib | ALLOWED_THIRD_PARTY_MODULES | {"__future__"}
 
-    tree = ast.parse(source_code, filename=filename)
+    try:
+        tree = ast.parse(source_code, filename=filename)
+    except SyntaxError as exc:
+        return [f"{filename}:{exc.lineno or 1}: syntax error: {exc.msg}"]
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -91,6 +97,32 @@ def verify_zero_external_dependencies(source_code: str, filename: str = "<strate
                 if root_mod in FORBIDDEN_FRAMEWORK_MODULES or root_mod not in allowed:
                     errors.append(
                         f"{filename}:{node.lineno}: disallowed import from {node.module!r} for standalone SAA module"
+                    )
+        elif isinstance(node, ast.Call):
+            fn = node.func
+            call_name = ""
+            if isinstance(fn, ast.Name):
+                call_name = fn.id
+            elif isinstance(fn, ast.Attribute):
+                call_name = fn.attr
+            if call_name == "__import__":
+                errors.append(f"{filename}:{node.lineno}: dynamic __import__ call is disallowed in standalone SAA module")
+            elif call_name == "import_module":
+                target_arg = node.args[0] if node.args else None
+                if target_arg is None:
+                    for kw in node.keywords:
+                        if kw.arg == "name":
+                            target_arg = kw.value
+                            break
+                if isinstance(target_arg, ast.Constant) and isinstance(target_arg.value, str):
+                    root_mod = target_arg.value.split(".", 1)[0]
+                    if root_mod in FORBIDDEN_FRAMEWORK_MODULES or root_mod not in allowed:
+                        errors.append(
+                            f"{filename}:{node.lineno}: disallowed dynamic import {target_arg.value!r} for standalone SAA module"
+                        )
+                else:
+                    errors.append(
+                        f"{filename}:{node.lineno}: non-literal dynamic import_module call is disallowed in standalone SAA module"
                     )
     return errors
 
@@ -156,6 +188,7 @@ def compute_logic_sha256_from_source(
         _card_to_canonical_dict(card, include_signal_semantics=include_signal_semantics),
         sort_keys=True,
         separators=(",", ":"),
+        allow_nan=False,
     ).encode("utf-8")
     h.update(b"CARD:")
     h.update(card_bytes)
@@ -170,7 +203,8 @@ def compute_logic_sha256_from_source(
         raise ValueError(f"Entrypoint function {entrypoint_name!r} not found in strategy source")
 
     lines = source_code.splitlines(keepends=True)
-    start_line = fn_node.lineno - 1
+    first_line = fn_node.decorator_list[0].lineno if fn_node.decorator_list else fn_node.lineno
+    start_line = first_line - 1
     end_line = fn_node.end_lineno if fn_node.end_lineno is not None else len(lines)
     fn_src = textwrap.dedent("".join(lines[start_line:end_line]))
     fn_tree = _strip_docstrings(ast.parse(fn_src))
@@ -187,6 +221,30 @@ def _parse_iso_utc(ts: str) -> datetime:
     return dt.astimezone(UTC)
 
 
+def _get_preset_result(passport: dict[str, Any], preset_name: str) -> dict[str, Any]:
+    raw_all = passport.get("preset_results")
+    if not isinstance(raw_all, dict):
+        return {}
+    entry = raw_all.get(preset_name)
+    return entry if isinstance(entry, dict) else {}
+
+
+def _sanitize_json_value(val: Any) -> Any:
+    if isinstance(val, float) and not math.isfinite(val):
+        return None
+    if isinstance(val, dict):
+        return {k: _sanitize_json_value(v) for k, v in val.items()}
+    if isinstance(val, list):
+        return [_sanitize_json_value(v) for v in val]
+    return val
+
+
+def _atomic_write_text(path: Path, content: str) -> None:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(content, encoding="utf-8")
+    tmp.replace(path)
+
+
 def _build_evidence_payload(
     *,
     card: StrategyCard,
@@ -197,7 +255,7 @@ def _build_evidence_payload(
     trial_ledger_hash: str,
     reviewed_at: str,
 ) -> dict[str, Any]:
-    preset_res = (passport.get("preset_results") or {}).get(preset_obj.name, {})
+    preset_res = _get_preset_result(passport, preset_obj.name)
     verdict = str(passport.get("verdict", "REJECT"))
     return {
         "schema_version": "1.0",
@@ -254,6 +312,13 @@ def _build_evidence_payload(
     }
 
 
+def _sanitize_docstring_value(val: str | None) -> str:
+    if not val:
+        return "N/A"
+    cleaned = str(val).replace("\r", " ").replace("\n", " ").replace('"""', "").replace("'''", "")
+    return cleaned.strip() or "N/A"
+
+
 def _render_saa_strategy_module(
     *,
     card: StrategyCard,
@@ -270,19 +335,24 @@ def _render_saa_strategy_module(
         f"track: {card.track}\n"
         f"tranche_divisor: {preset_obj.tranche_divisor or 1}\n"
         f"logic_sha256: {logic_sha256}\n"
-        f"weights_sha256: {weights_sha256 or 'N/A'}\n"
-        f"passport_issued_at: {passport_issued_at or 'N/A'}\n"
+        f"weights_sha256: {_sanitize_docstring_value(weights_sha256)}\n"
+        f"passport_issued_at: {_sanitize_docstring_value(passport_issued_at)}\n"
         f'"""\n\n'
     )
-    body = source_code.lstrip()
-    if body.startswith('"""'):
-        end_idx = body.find('"""', 3)
-        if end_idx != -1:
-            body = body[end_idx + 3 :].lstrip()
-    elif body.startswith("'''"):
-        end_idx = body.find("'''", 3)
-        if end_idx != -1:
-            body = body[end_idx + 3 :].lstrip()
+    lines = source_code.splitlines(keepends=True)
+    tree = ast.parse(source_code)
+    if (
+        tree.body
+        and isinstance(tree.body[0], ast.Expr)
+        and isinstance(tree.body[0].value, ast.Constant)
+        and isinstance(tree.body[0].value.value, str)
+    ):
+        doc_node = tree.body[0]
+        start_idx = doc_node.lineno - 1
+        end_idx = doc_node.end_lineno if doc_node.end_lineno is not None else doc_node.lineno
+        body = "".join(lines[:start_idx] + lines[end_idx:]).lstrip()
+    else:
+        body = source_code.lstrip()
 
     return (
         header
@@ -296,7 +366,7 @@ def _render_saa_strategy_module(
 
 def _render_saa_profile_stub(*, card: StrategyCard, preset_obj: PresetSpec) -> str:
     profile_id = f"{card.strategy_id}_{preset_obj.name}"
-    params_json = json.dumps(dict(preset_obj.params), ensure_ascii=False, indent=4)
+    params_py = pprint.pformat(dict(preset_obj.params), indent=4, width=100, sort_dicts=True)
     pkg_name = "short_alpha_admission" + ".config"
     return (
         f'"""SAA extension profile stub for {card.strategy_id} ({preset_obj.name}).\n\n'
@@ -315,7 +385,7 @@ def _render_saa_profile_stub(*, card: StrategyCard, preset_obj: PresetSpec) -> s
         f'        "tranche_divisor": {preset_obj.tranche_divisor or 1},\n'
         f'        "rebalance_type": "{card.rebalance_type}",\n'
         f'        "execution_timing": "{card.execution_timing}",\n'
-        f'        "preset_params": {params_json},\n'
+        f'        "preset_params": {params_py},\n'
         '        "evidence_path": '
         f'"docs/evidence/admissions/{card.strategy_id}.json",\n'
         "    }\n"
@@ -363,19 +433,39 @@ def export_saa_package(
 
     # 4. Load & verify strategy-evaluation Passport
     passport = json.loads(Path(passport_path).read_text(encoding="utf-8"))
-    if passport.get("strategy_id") and passport["strategy_id"] != card.strategy_id:
+    if not isinstance(passport, dict):
+        raise ValueError(f"Passport JSON root must be an object, got {type(passport).__name__}")
+    passport_sid = passport.get("strategy_id")
+    if not allow_draft:
+        if not passport_sid or passport_sid != card.strategy_id:
+            raise ValueError(
+                f"Passport strategy_id={passport_sid!r} does not match card.strategy_id={card.strategy_id!r}"
+            )
+    elif passport_sid and passport_sid != card.strategy_id:
         raise ValueError(
-            f"Passport strategy_id={passport['strategy_id']!r} does not match card.strategy_id={card.strategy_id!r}"
+            f"Passport strategy_id={passport_sid!r} does not match card.strategy_id={card.strategy_id!r}"
         )
 
     verdict = str(passport.get("verdict", "REJECT"))
-    approved_presets: list[str] = list(passport.get("approved_presets") or [])
+    raw_approved = passport.get("approved_presets")
+    if raw_approved is None:
+        approved_presets: list[str] = []
+    elif isinstance(raw_approved, list):
+        approved_presets = [str(x) for x in raw_approved]
+    else:
+        raise ValueError(
+            f"Passport approved_presets must be a list, got {type(raw_approved).__name__}"
+        )
 
     if preset is None:
         preset = approved_presets[0] if approved_presets else card.presets[0].name
     preset_obj = card.get_preset(preset)
 
     now = now_utc or datetime.now(UTC)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=UTC)
+    else:
+        now = now.astimezone(UTC)
 
     if not allow_draft:
         if verdict != "PASS":
@@ -388,7 +478,11 @@ def export_saa_package(
                 f"Refusing SAA export: preset {preset!r} is not in passport approved_presets={approved_presets}."
             )
         passport_sha = passport.get("logic_sha256")
-        if verify_hash and passport_sha:
+        if verify_hash:
+            if not passport_sha:
+                raise ValueError(
+                    "Refusing SAA export: passport missing required logic_sha256. Re-run strategy-eval check."
+                )
             accepted_shas = {computed_logic_sha}
             if legacy_v032_sha is not None:
                 accepted_shas.add(legacy_v032_sha)
@@ -399,14 +493,18 @@ def export_saa_package(
                 )
             computed_logic_sha = str(passport_sha)
         expires_at = passport.get("expires_at")
-        if verify_expiry and expires_at:
+        if verify_expiry:
+            if not expires_at:
+                raise ValueError(
+                    "Refusing SAA export: passport missing required expires_at. Re-run strategy-eval check."
+                )
             exp_dt = _parse_iso_utc(str(expires_at))
             if now > exp_dt:
                 raise ValueError(
                     f"Passport expired at {expires_at} (current UTC={now.isoformat()}). Re-run strategy-eval check."
                 )
 
-    preset_res = (passport.get("preset_results") or {}).get(preset_obj.name, {})
+    preset_res = _get_preset_result(passport, preset_obj.name)
     weights_sha256 = preset_res.get("weights_sha256")
     reviewed_at = now.isoformat()
 
@@ -445,12 +543,6 @@ def export_saa_package(
     if post_errors:
         raise RuntimeError("Rendered SAA strategy failed AST gate:\n" + "\n".join(post_errors))
 
-    strat_out.write_text(rendered_strat, encoding="utf-8")
-    profile_out.write_text(
-        _render_saa_profile_stub(card=card, preset_obj=preset_obj),
-        encoding="utf-8",
-    )
-
     evidence_payload = _build_evidence_payload(
         card=card,
         preset_obj=preset_obj,
@@ -460,9 +552,11 @@ def export_saa_package(
         trial_ledger_hash=trial_ledger_hash,
         reviewed_at=reviewed_at,
     )
-    evidence_out.write_text(
-        json.dumps(evidence_payload, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
+    _atomic_write_text(strat_out, rendered_strat)
+    _atomic_write_text(profile_out, _render_saa_profile_stub(card=card, preset_obj=preset_obj))
+    _atomic_write_text(
+        evidence_out,
+        json.dumps(_sanitize_json_value(evidence_payload), ensure_ascii=False, indent=2, allow_nan=False) + "\n",
     )
 
     return SaaExportResult(

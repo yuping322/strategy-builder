@@ -4,13 +4,20 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from strategy_builder.contract import StrategyCard
 
-ALLOWED_ROUTES = ("MAIN_POOL", "GATE_ONLY", "ENTRY_OVERLAY", "REGIME_SCOPED")
+ALLOWED_ROUTES = (
+    "MAIN_POOL",
+    "GATE_ONLY",
+    "ENTRY_OVERLAY",
+    "REGIME_SCOPED",
+    "CONDITIONAL_REGIME",
+)
 ALLOWED_SCHEMA_VERSIONS = ("factor_manifest/1.0", "factor_manifest/1.1")
 
 
@@ -29,6 +36,8 @@ class AdmittedFactorEntry:
     best_horizon: int
     gate6_pass: bool = True
     valid_regime: str | None = None
+    target_regimes: tuple[str, ...] = ()
+    regime_affinity: int | None = None
     eval_window_days: int | None = None
     icir: float | None = None
     q_value: float | None = None
@@ -62,13 +71,51 @@ class ManifestValidationResult:
 def _opt_float(val: Any) -> float | None:
     if val is None or isinstance(val, bool):
         return None
-    return float(val)
+    f = float(val)
+    if not math.isfinite(f):
+        return None
+    return f
 
 
 def _opt_int(val: Any) -> int | None:
     if val is None or isinstance(val, bool):
         return None
+    if isinstance(val, float) and not val.is_integer():
+        raise ValueError(f"Expected integer value, got non-integer float {val!r}")
     return int(val)
+
+
+def _parse_direction(raw_dir: Any, fid: str) -> int:
+    if isinstance(raw_dir, bool):
+        raise ValueError(
+            f"Manifest factor entry {fid!r} has invalid direction={raw_dir!r}; expected -1 or 1"
+        )
+    if isinstance(raw_dir, float) and not raw_dir.is_integer():
+        raise ValueError(
+            f"Manifest factor entry {fid!r} has invalid direction={raw_dir!r}; expected -1 or 1"
+        )
+    try:
+        d = int(raw_dir)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"Manifest factor entry {fid!r} has invalid direction={raw_dir!r}; expected -1 or 1"
+        ) from exc
+    if d not in (-1, 1):
+        raise ValueError(
+            f"Manifest factor entry {fid!r} has invalid direction={raw_dir!r}; expected -1 or 1"
+        )
+    return d
+
+
+def _parse_target_regimes(val: Any) -> tuple[str, ...]:
+    if not val:
+        return ()
+    if isinstance(val, str):
+        s = val.strip()
+        return (s,) if s else ()
+    if isinstance(val, (list, tuple)):
+        return tuple(str(x) for x in val if x is not None and str(x).strip())
+    raise ValueError(f"Invalid target_regimes={val!r}; expected list/tuple of strings")
 
 
 def load_factor_manifest(source: str | Path | dict[str, Any]) -> FactorManifest:
@@ -107,20 +154,28 @@ def load_factor_manifest(source: str | Path | dict[str, Any]) -> FactorManifest:
     for fid, info in raw_factors.items():
         if not isinstance(info, dict):
             raise ValueError(f"Manifest factor entry {fid!r} must be a dict")
-        raw_dir = info.get("direction", 1)
-        if isinstance(raw_dir, bool) or int(raw_dir) not in (-1, 1):
+        direction = _parse_direction(info.get("direction", 1), str(fid))
+        best_horizon = _opt_int(info.get("best_horizon", 20))
+        if best_horizon is None or best_horizon < 1:
             raise ValueError(
-                f"Manifest factor entry {fid!r} has invalid direction={raw_dir!r}; expected -1 or 1"
+                f"Manifest factor entry {fid!r} has invalid best_horizon={info.get('best_horizon')!r}"
+            )
+        raw_g6 = info.get("gate6_pass", True)
+        if not isinstance(raw_g6, bool):
+            raise ValueError(
+                f"Manifest factor entry {fid!r} has non-boolean gate6_pass={raw_g6!r}"
             )
         factors[str(fid)] = AdmittedFactorEntry(
             factor_id=str(fid),
             route=str(info.get("route", "MAIN_POOL")),
-            direction=int(raw_dir),
-            best_horizon=int(info.get("best_horizon", 20)),
-            gate6_pass=bool(info.get("gate6_pass", True)),
+            direction=direction,
+            best_horizon=best_horizon,
+            gate6_pass=raw_g6,
             valid_regime=(
                 str(info["valid_regime"]) if info.get("valid_regime") is not None else None
             ),
+            target_regimes=_parse_target_regimes(info.get("target_regimes")),
+            regime_affinity=_opt_int(info.get("regime_affinity")),
             eval_window_days=_opt_int(info.get("eval_window_days")),
             icir=_opt_float(info.get("icir")),
             q_value=_opt_float(info.get("q_value")),
@@ -168,7 +223,9 @@ def validate_card_against_manifest(
         if entry.route not in ALLOWED_ROUTES:
             reasons.append(f"factor_id={dep.factor_id!r} has invalid route={entry.route!r}")
             continue
-        if not entry.gate6_pass:
+        # Aligned with strategy-evaluation@0b84897:
+        # MAIN_POOL (any usage) and any usage='primary' factor must pass Gate 6.
+        if (entry.route == "MAIN_POOL" or dep.usage == "primary") and not entry.gate6_pass:
             reasons.append(f"factor_id={dep.factor_id!r} did not pass factor-evaluation Gate 6")
         if entry.route == "GATE_ONLY" and dep.usage == "primary":
             reasons.append(

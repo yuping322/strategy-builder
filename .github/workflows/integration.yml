@@ -32,6 +32,9 @@ jobs:
 
       - name: Run full E2E suite (zero skips expected)
         working-directory: strategy-builder
-        run: |
-          pytest --cov=strategy_builder --cov-report=term-missing --cov-fail-under=85
-          strategy-builder doctor --repo-root .
+        run: pytest --cov=strategy_builder --cov-report=term-missing --cov-fail-under=85
+
+      - name: Run CLI doctor diagnostics
+        if: always()
+        working-directory: strategy-builder
+        run: strategy-builder doctor --repo-root .

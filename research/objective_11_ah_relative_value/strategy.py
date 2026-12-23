@@ -9,29 +9,30 @@ import pandas as pd
 
 def build_weights(ctx: Any) -> pd.DataFrame:
     """Rank liquid instruments by negative short-vs-long relative dislocation (causal mean reversion)."""
+    if ctx.market_data.empty or not {"date", "symbol", "close"}.issubset(ctx.market_data.columns):
+        return pd.DataFrame(columns=["date", "symbol", "weight"])
     keep_cols = [c for c in ("date", "symbol", "close", "adv20", "is_suspended") if c in ctx.market_data.columns]
     md = ctx.market_data[keep_cols].copy()
     md["date"] = pd.to_datetime(md["date"])
     md = md.sort_values(["symbol", "date"])
 
-    top_k = int(ctx.preset_params.get("top_k", 8))
-    short_w = int(ctx.preset_params.get("short_window", 5))
-    long_w = int(ctx.preset_params.get("long_window", 40))
-    rebal_every = int(ctx.preset_params.get("rebal_every", 15))
+    top_k = max(1, int(ctx.preset_params.get("top_k", 8)))
+    short_w = max(1, int(ctx.preset_params.get("short_window", 5)))
+    long_w = max(2, int(ctx.preset_params.get("long_window", 40)))
+    rebal_every = max(1, int(ctx.preset_params.get("rebal_every", 15)))
     min_adv20 = float(ctx.preset_params.get("min_adv20", 30_000_000.0))
 
     grp = md.groupby("symbol", sort=False)["close"]
     md["ma_short"] = grp.transform(lambda s: s.rolling(short_w, min_periods=short_w).mean())
     md["ma_long"] = grp.transform(lambda s: s.rolling(long_w, min_periods=long_w).mean())
     # Higher score = deeper pullback below long equilibrium
-    md["rv_score"] = -(md["ma_short"] / (md["ma_long"] + 1e-9) - 1.0)
+    md["rv_score"] = (-(md["ma_short"] / (md["ma_long"] + 1e-9) - 1.0)).replace([float("inf"), float("-inf")], float("nan"))
 
+    dates = sorted(md["date"].unique())
     if "adv20" in md.columns:
         md = md[md["adv20"].fillna(0.0) >= min_adv20]
     if "is_suspended" in md.columns:
-        md = md[~md["is_suspended"].fillna(False)]
-
-    dates = sorted(md["date"].unique())
+        md = md[~md["is_suspended"].fillna(False).astype(bool)]
     rows: list[dict[str, object]] = []
     last_weights: dict[str, float] = {}
 

@@ -7,6 +7,7 @@ import importlib
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -61,9 +62,12 @@ def run_doctor(*, repo_root: Path, qdata_root: str | None = None) -> dict[str, o
             strat_path = obj_dir / "strategy.py"
             item: dict[str, object] = {"objective": obj_dir.name}
             if card_path.is_file():
-                card = load_strategy_card(card_path)
-                card_errs = card.validate()
-                item["strategy_id"] = card.strategy_id
+                try:
+                    card = load_strategy_card(card_path)
+                    card_errs = card.validate()
+                    item["strategy_id"] = card.strategy_id
+                except (ValueError, TypeError, OSError) as exc:
+                    card_errs = [str(exc)]
                 item["card_valid"] = len(card_errs) == 0
                 item["card_errors"] = card_errs
                 if card_errs:
@@ -73,9 +77,13 @@ def run_doctor(*, repo_root: Path, qdata_root: str | None = None) -> dict[str, o
                 item["card_errors"] = ["card.yaml missing"]
                 ok = False
             if strat_path.is_file():
-                dep_errs = verify_zero_external_dependencies(
-                    strat_path.read_text(encoding="utf-8"), filename=str(strat_path)
-                )
+                try:
+                    dep_errs = verify_zero_external_dependencies(
+                        strat_path.read_text(encoding="utf-8"), filename=str(strat_path)
+                    )
+                except (OSError, UnicodeDecodeError) as exc:
+                    dep_errs = [str(exc)]
+                    ok = False
                 item["saa_zero_dep_ready"] = len(dep_errs) == 0
                 item["saa_dep_errors"] = dep_errs
             strategies.append(item)
@@ -166,13 +174,17 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
     if args.command == "validate":
-        card = load_strategy_card(args.card)
-        errs = card.validate()
-        if args.factor_manifest:
-            mf = load_factor_manifest(args.factor_manifest)
-            res = validate_card_against_manifest(card, mf)
-            if not res.passed:
-                errs.extend(res.reasons)
+        try:
+            card = load_strategy_card(args.card)
+            errs = card.validate()
+            if args.factor_manifest:
+                mf = load_factor_manifest(args.factor_manifest)
+                res = validate_card_against_manifest(card, mf)
+                if not res.passed:
+                    errs.extend(res.reasons)
+        except (ValueError, TypeError, OSError) as exc:
+            print(json.dumps({"valid": False, "errors": [str(exc)]}, ensure_ascii=False), file=sys.stderr)
+            return 2
         print(
             json.dumps(
                 {"strategy_id": card.strategy_id, "valid": len(errs) == 0, "errors": errs},
@@ -182,34 +194,38 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if not errs else 2
 
     if args.command == "build":
-        card = load_strategy_card(args.card)
-        errs = card.validate()
-        if errs:
-            print(json.dumps({"valid": False, "errors": errs}, ensure_ascii=False), file=sys.stderr)
+        try:
+            card = load_strategy_card(args.card)
+            errs = card.validate()
+            if errs:
+                print(json.dumps({"valid": False, "errors": errs}, ensure_ascii=False), file=sys.stderr)
+                return 2
+            preset = card.get_preset(args.preset)
+            panel = load_qdata_market_panel(
+                args.qdata_root,
+                table_name=args.table,
+                start_date=args.start_date,
+                end_date=args.end_date,
+                apply_adj_factor=not args.no_adj_factor,
+            )
+            builder = _load_callable(args.entrypoint)
+            ctx = StrategyContext(
+                market_data=panel,
+                as_of=panel["date"].max() if not panel.empty else None,
+                preset_params=dict(preset.params),
+                card=card,
+                seed=0,
+            )
+            weights = builder(ctx)
+            art = export_target_weights(
+                weights,
+                strategy_id=card.strategy_id,
+                preset_name=preset.name,
+                output_dir=Path(args.output_dir),
+            )
+        except (QDataLakeError, ValueError, KeyError, TypeError, ImportError, OSError) as exc:
+            print(json.dumps({"built": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
             return 2
-        preset = card.get_preset(args.preset)
-        panel = load_qdata_market_panel(
-            args.qdata_root,
-            table_name=args.table,
-            start_date=args.start_date,
-            end_date=args.end_date,
-            apply_adj_factor=not args.no_adj_factor,
-        )
-        builder = _load_callable(args.entrypoint)
-        ctx = StrategyContext(
-            market_data=panel,
-            as_of=panel["date"].max() if not panel.empty else None,
-            preset_params=dict(preset.params),
-            card=card,
-            seed=0,
-        )
-        weights = builder(ctx)
-        art = export_target_weights(
-            weights,
-            strategy_id=card.strategy_id,
-            preset_name=preset.name,
-            output_dir=Path(args.output_dir),
-        )
         print(
             json.dumps(
                 {
@@ -226,20 +242,24 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "submit":
-        proc = run_strategy_eval_check(
-            entrypoint=args.entrypoint,
-            card_path=args.card,
-            qdata_root=args.qdata_root,
-            start_date=args.start_date,
-            end_date=args.end_date,
-            benchmark=args.benchmark,
-            factor_manifest=args.factor_manifest,
-            bundle_dir=args.bundle_dir,
-            ortho_scope=args.ortho_scope,
-            output_dir=args.output_dir,
-            ledger_path=args.ledger_path,
-            timeout_seconds=args.timeout,
-        )
+        try:
+            proc = run_strategy_eval_check(
+                entrypoint=args.entrypoint,
+                card_path=args.card,
+                qdata_root=args.qdata_root,
+                start_date=args.start_date,
+                end_date=args.end_date,
+                benchmark=args.benchmark,
+                factor_manifest=args.factor_manifest,
+                bundle_dir=args.bundle_dir,
+                ortho_scope=args.ortho_scope,
+                output_dir=args.output_dir,
+                ledger_path=args.ledger_path,
+                timeout_seconds=args.timeout,
+            )
+        except (ValueError, subprocess.TimeoutExpired, OSError) as exc:
+            print(json.dumps({"submitted": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+            return 2
         if proc.stdout:
             print(proc.stdout, end="")
         if proc.stderr:
@@ -258,7 +278,7 @@ def main(argv: list[str] | None = None) -> int:
                 trial_ledger_hash=args.trial_ledger_hash,
                 allow_draft=args.allow_draft,
             )
-        except ValueError as exc:
+        except (ValueError, KeyError, TypeError, OSError, RuntimeError) as exc:
             print(
                 json.dumps({"exported": False, "error": str(exc)}, ensure_ascii=False),
                 file=sys.stderr,

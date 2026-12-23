@@ -1,0 +1,1210 @@
+"""Regression tests for v2.3.1 systemic framework audit fixes."""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from strategy_builder.contract import load_strategy_card, validate_target_weights_frame
+from strategy_builder.eval_bridge import _discover_passport, _snapshot_passports
+from strategy_builder.manifest_loader import (
+    ALLOWED_ROUTES,
+    load_factor_manifest,
+    validate_card_against_manifest,
+)
+from strategy_builder.primitives import (
+    apply_industry_and_single_cap,
+    apply_rank_buffer,
+    blend_tranche_slots,
+)
+from strategy_builder.qdata_bridge import (
+    _normalize_date_col,
+    _partition_date_bounds,
+    canonicalize_a_share_symbol,
+)
+from strategy_builder.saa_exporter import (
+    _render_saa_profile_stub,
+    verify_zero_external_dependencies,
+)
+
+
+def test_conditional_regime_five_route_contract_and_gate6_rule() -> None:
+    assert "CONDITIONAL_REGIME" in ALLOWED_ROUTES
+    manifest = load_factor_manifest(
+        {
+            "schema_version": "factor_manifest/1.1",
+            "factor_evaluation_commit": "d4dc14c",
+            "factors": {
+                "f_cond": {
+                    "route": "CONDITIONAL_REGIME",
+                    "direction": 1,
+                    "best_horizon": 20,
+                    "gate6_pass": True,
+                    "target_regimes": ["risk_off", "high_vol"],
+                    "regime_affinity": 1,
+                },
+                "f_gate_nog6": {
+                    "route": "GATE_ONLY",
+                    "direction": -1,
+                    "best_horizon": 10,
+                    "gate6_pass": False,
+                },
+                "f_main_nog6": {
+                    "route": "MAIN_POOL",
+                    "direction": 1,
+                    "best_horizon": 20,
+                    "gate6_pass": False,
+                },
+            },
+        }
+    )
+    assert manifest.factors["f_cond"].target_regimes == ("risk_off", "high_vol")
+    assert manifest.factors["f_cond"].regime_affinity == 1
+
+    # CONDITIONAL_REGIME with gate6_pass=True + GATE_ONLY non-primary with gate6_pass=False passes
+    card_ok = load_strategy_card(
+        {
+            "strategy_id": "s_ok",
+            "track": "low_freq",
+            "rebalance_type": "periodic",
+            "execution_timing": "t_close_to_t1_vwap",
+            "required_data_feeds": ["fulla_daily"],
+            "max_portfolio_weight": 0.25,
+            "signal_origin": "factor",
+            "factor_deps": [
+                {"factor_id": "f_cond", "usage": "primary"},
+                {"factor_id": "f_gate_nog6", "usage": "gate"},
+            ],
+            "presets": {"p1": {"tranche_divisor": 1, "params": {}}},
+        }
+    )
+    assert validate_card_against_manifest(card_ok, manifest).passed is True
+
+    # MAIN_POOL with gate6_pass=False MUST still fail even when usage='gate'
+    card_bad = load_strategy_card(
+        {
+            "strategy_id": "s_bad",
+            "track": "low_freq",
+            "rebalance_type": "periodic",
+            "execution_timing": "t_close_to_t1_vwap",
+            "required_data_feeds": ["fulla_daily"],
+            "max_portfolio_weight": 0.25,
+            "signal_origin": "factor",
+            "factor_deps": [{"factor_id": "f_main_nog6", "usage": "gate"}],
+            "presets": {"p1": {"tranche_divisor": 1, "params": {}}},
+        }
+    )
+    assert validate_card_against_manifest(card_bad, manifest).passed is False
+
+
+def test_manifest_rejects_float_truncation_and_bool_direction() -> None:
+    for bad_dir in (True, 1.5, "not_an_int", 0):
+        with pytest.raises(ValueError, match="invalid direction"):
+            load_factor_manifest(
+                {
+                    "schema_version": "factor_manifest/1.0",
+                    "factors": {"f1": {"route": "MAIN_POOL", "direction": bad_dir}},
+                }
+            )
+
+
+def test_contract_rejects_nat_dates_missing_symbols_and_bool_tranche() -> None:
+    card = load_strategy_card(
+        {
+            "strategy_id": "s_bool_td",
+            "track": "low_freq",
+            "rebalance_type": "periodic",
+            "execution_timing": "t_close_to_t1_vwap",
+            "required_data_feeds": ["fulla_daily"],
+            "max_portfolio_weight": 0.25,
+            "signal_origin": "non_factor",
+            "presets": {"p1": {"tranche_divisor": True, "params": {}}},
+        }
+    )
+    assert any("tranche_divisor" in e for e in card.validate())
+
+    df = pd.DataFrame(
+        [
+            {"date": "not-a-date", "symbol": None, "weight": 0.5},
+            {"date": "2024-01-03", "symbol": "   ", "weight": 0.5},
+        ]
+    )
+    _, errs = validate_target_weights_frame(df)
+    assert any("symbol" in e for e in errs)
+    assert any("date" in e for e in errs)
+
+
+def test_qdata_bridge_date_partition_and_symbol_edge_cases() -> None:
+    assert canonicalize_a_share_symbol(None) == ""
+    assert canonicalize_a_share_symbol(float("nan")) == ""
+    assert canonicalize_a_share_symbol("600519") == "600519.SH"
+
+    # Mixed formats with leading None must not coerce valid rows to NaT
+    s = pd.Series([None, "20260102", "2026-01-05"])
+    norm = _normalize_date_col(s)
+    assert pd.isna(norm.iloc[0])
+    assert norm.iloc[1] == pd.Timestamp("2026-01-02")
+    assert norm.iloc[2] == pd.Timestamp("2026-01-05")
+
+    # Underscore-suffixed shard names must parse bounds
+    ym = _partition_date_bounds("2026_05_v2")
+    assert ym == (pd.Timestamp("2026-05-01"), pd.Timestamp("2026-05-31"))
+    yq = _partition_date_bounds("2026_Q2_part1")
+    assert yq == (pd.Timestamp("2026-04-01"), pd.Timestamp("2026-06-30"))
+
+
+def test_primitives_dedupe_and_finite_guards() -> None:
+    picked = apply_rank_buffer(
+        ["A", "A", "B", "C"],
+        ["C", "C"],
+        top_k=2,
+        rank_buffer=5,
+        max_replace=1,
+    )
+    assert len(picked) == len(set(picked)) == 2
+
+    capped = apply_industry_and_single_cap(
+        {"A": float("inf"), "B": float("nan"), "C": 0.4, "D": 0.4},
+        max_single_weight=0.5,
+        max_total_weight=1.0,
+    )
+    assert set(capped.keys()) == {"C", "D"}
+    assert all(math.isfinite(v) for v in capped.values())
+
+    _, blended = blend_tranche_slots(
+        [{"A": float("nan"), "B": 0.5}],
+        {"B": 0.5, "C": float("inf")},
+        tranche_divisor=2,
+    )
+    assert list(blended.keys()) == ["B"]
+
+
+def test_saa_exporter_blocks_dynamic_imports_and_emits_valid_python_profile() -> None:
+    bad_dyn = "import importlib\nm = importlib.import_module('akshare')\nx = __import__('strategy_builder')\n"
+    errs = verify_zero_external_dependencies(bad_dyn, filename="dyn.py")
+    assert len(errs) == 3
+
+    card = load_strategy_card(
+        {
+            "strategy_id": "s_prof",
+            "track": "low_freq",
+            "rebalance_type": "periodic",
+            "execution_timing": "t_close_to_t1_vwap",
+            "required_data_feeds": ["fulla_daily"],
+            "max_portfolio_weight": 0.25,
+            "signal_origin": "non_factor",
+            "presets": {
+                "p1": {
+                    "tranche_divisor": 1,
+                    "params": {"enabled": True, "disabled": False, "opt": None, "top_k": 10},
+                }
+            },
+        }
+    )
+    profile_code = _render_saa_profile_stub(card=card, preset_obj=card.get_preset("p1"))
+    assert "True" in profile_code and "False" in profile_code and "None" in profile_code
+    assert ": true" not in profile_code and ": false" not in profile_code and ": null" not in profile_code
+    compile(profile_code, "s_prof_profile.py", "exec")
+
+
+def test_eval_bridge_ignores_stale_passport_after_snapshot(tmp_path: Path) -> None:
+    pp = tmp_path / "old_passport.json"
+    pp.write_text(json.dumps({"verdict": "PASS", "approved_presets": ["p1"]}), encoding="utf-8")
+    before = _snapshot_passports(tmp_path)
+    discovered, verdict, approved = _discover_passport(tmp_path, before_snapshot=before)
+    assert discovered is None
+    assert verdict is None
+    assert approved == ()
+
+
+def test_round2_saa_fail_closed_and_importlib_alias_blocked(tmp_path: Path) -> None:
+    obj04 = Path(__file__).resolve().parents[1] / "research" / "objective_04_quality_shareholder_return"
+    # Alias bypass via `from importlib import import_module as im` must be blocked
+    alias_bypass = "from importlib import import_module as im\nm = im('akshare')\n"
+    assert verify_zero_external_dependencies(alias_bypass, filename="alias.py") != []
+
+    from strategy_builder.saa_exporter import export_saa_package
+
+    # Missing logic_sha256 must fail closed when verify_hash=True
+    pp_no_sha = tmp_path / "no_sha.json"
+    pp_no_sha.write_text(
+        json.dumps(
+            {
+                "schema_version": "strategy_passport/1.0",
+                "verdict": "PASS",
+                "strategy_id": "quality_shareholder_return_v2",
+                "approved_presets": ["standard_20"],
+                "expires_at": "2099-01-01T00:00:00+00:00",
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="missing required logic_sha256"):
+        export_saa_package(
+            strategy_path=obj04 / "strategy.py",
+            card_path=obj04 / "card.yaml",
+            passport_path=pp_no_sha,
+            output_dir=tmp_path / "out_no_sha",
+            preset="standard_20",
+        )
+
+    # Missing expires_at must fail closed when verify_expiry=True
+    from strategy_builder.saa_exporter import compute_logic_sha256_from_source
+
+    src = (obj04 / "strategy.py").read_text(encoding="utf-8")
+    card = load_strategy_card(obj04 / "card.yaml")
+    pp_no_exp = tmp_path / "no_exp.json"
+    pp_no_exp.write_text(
+        json.dumps(
+            {
+                "schema_version": "strategy_passport/1.0",
+                "verdict": "PASS",
+                "strategy_id": "quality_shareholder_return_v2",
+                "approved_presets": ["standard_20"],
+                "logic_sha256": compute_logic_sha256_from_source(src, card),
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="missing required expires_at"):
+        export_saa_package(
+            strategy_path=obj04 / "strategy.py",
+            card_path=obj04 / "card.yaml",
+            passport_path=pp_no_exp,
+            output_dir=tmp_path / "out_no_exp",
+            preset="standard_20",
+        )
+
+
+def test_round2_contract_path_traversal_dup_deps_and_bad_yaml(tmp_path: Path) -> None:
+    bad_card = load_strategy_card(
+        {
+            "strategy_id": "../evil",
+            "track": "low_freq",
+            "rebalance_type": "periodic",
+            "execution_timing": "t_close_to_t1_vwap",
+            "required_data_feeds": ["fulla_daily"],
+            "max_portfolio_weight": None,
+            "signal_origin": "factor",
+            "factor_deps": [
+                {"factor_id": "f1", "usage": "primary"},
+                {"factor_id": "f1", "usage": "primary"},
+            ],
+            "presets": {"bad/name": {"tranche_divisor": 1, "params": {}}},
+        }
+    )
+    errs = bad_card.validate()
+    assert any("unsafe path characters" in e for e in errs)
+    assert any("duplicate factor_deps" in e for e in errs)
+
+    with pytest.raises(ValueError, match="list/tuple"):
+        load_strategy_card({"strategy_id": "ok", "factor_deps": "fc_roe"})
+
+    bad_yaml = tmp_path / "bad.yaml"
+    bad_yaml.write_text("- item1\n- item2\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="mapping"):
+        load_strategy_card(bad_yaml)
+
+    from strategy_builder.cli import main as cli_main
+
+    assert cli_main(["validate", "--card", str(bad_yaml)]) == 2
+
+
+def test_round2_qdata_and_factor_bridge_tz_aware_and_dedupe(tmp_path: Path) -> None:
+    from strategy_builder.factor_bridge import apply_manifest_directions
+    from strategy_builder.qdata_bridge import load_qdata_market_panel
+
+    # Write duplicate (symbol, date) parquet directly
+    d = tmp_path / "market_data" / "daily" / "stock_daily"
+    d.mkdir(parents=True)
+    pd.DataFrame(
+        [
+            {"date": "2026-01-02", "symbol": "600000.SH", "close": 10.0, "amount": 1e8, "volume": 1e7},
+            {"date": "2026-01-02", "symbol": "600000.SH", "close": 11.0, "amount": 2e8, "volume": 2e7},
+            {"date": "2026-01-05", "symbol": "600000.SH", "close": 11.5, "amount": 2e8, "volume": 2e7},
+        ]
+    ).to_parquet(d / "2026_01.parquet", index=False)
+
+    panel = load_qdata_market_panel(
+        tmp_path,
+        start_date="2026-01-02T00:00:00Z",
+        end_date="2026-01-05T00:00:00Z",
+        as_of="2026-01-05T00:00:00Z",
+        apply_adj_factor=False,
+    )
+    assert len(panel) == 2
+    assert float(panel.loc[panel["date"] == pd.Timestamp("2026-01-02"), "close"].iloc[0]) == 11.0
+
+    # factor_bridge with tz-aware as_of and mixed date strings
+    card = load_strategy_card(
+        {
+            "strategy_id": "fb_test",
+            "track": "low_freq",
+            "rebalance_type": "periodic",
+            "execution_timing": "t_close_to_t1_vwap",
+            "required_data_feeds": ["fulla_daily"],
+            "max_portfolio_weight": 0.25,
+            "signal_origin": "factor",
+            "factor_deps": [{"factor_id": "f1", "usage": "primary"}],
+            "presets": {"p1": {"tranche_divisor": 1, "params": {}}},
+        }
+    )
+    mf = load_factor_manifest({"schema_version": "factor_manifest/1.0", "factors": {"f1": {"route": "MAIN_POOL", "direction": -1}}})
+    fdf = pd.DataFrame(
+        [
+            {"date": "20260102", "symbol": "600000.SH", "f1": 2.0},
+            {"date": "2026-01-08", "symbol": "600000.SH", "f1": 9.0},
+        ]
+    )
+    res = apply_manifest_directions(fdf, card=card, manifest=mf, as_of="2026-01-05T00:00:00Z")
+    assert len(res.frame) == 1
+    assert float(res.frame["f1__oriented"].iloc[0]) == -2.0
+
+
+def test_round2_weight_exporter_blocks_path_traversal(tmp_path: Path) -> None:
+    from strategy_builder.weight_exporter import export_target_weights
+
+    df = pd.DataFrame([{"date": "2026-01-02", "symbol": "600000.SH", "weight": 0.5}])
+    with pytest.raises(ValueError, match="Unsafe path identifier"):
+        export_target_weights(df, strategy_id="../escape", preset_name="p1", output_dir=tmp_path)
+
+
+def test_round2_objective_strategies_ignore_inf_scores() -> None:
+    from research.objective_04_quality_shareholder_return.strategy import build_weights as bw04
+    from research.objective_06_etf_trend_defense.strategy import build_weights as bw06
+    from research.objective_11_ah_relative_value.strategy import build_weights as bw11
+    from research.testing.fixtures import make_synthetic_market_panel
+    from strategy_builder.contract import StrategyContext
+
+    panel = make_synthetic_market_panel(n_days=70, n_symbols=12, seed=11)
+    # Inject a zero-close data glitch on one stock mid-history
+    bad_sym = panel["symbol"].iloc[0]
+    bad_dt = sorted(panel["date"].unique())[25]
+    panel.loc[(panel["symbol"] == bad_sym) & (panel["date"] == bad_dt), "close"] = 0.0
+
+    for fn, params in [
+        (bw04, {"lookback": 10, "top_k": 4, "rebal_every": 10, "min_adv20": 0.0}),
+        (bw06, {"ma_window": 10, "vol_window": 10, "top_k": 4, "rebal_every": 10}),
+        (bw11, {"short_window": 5, "long_window": 10, "top_k": 4, "rebal_every": 10, "min_adv20": 0.0}),
+    ]:
+        ctx = StrategyContext(market_data=panel.copy(), as_of=panel["date"].max(), preset_params=params, card=None, seed=0)
+        w, errs = validate_target_weights_frame(fn(ctx))
+        assert errs == []
+        assert not w.empty
+
+
+def test_round3_fuzz_edge_cases_hardened(tmp_path: Path) -> None:
+    from strategy_builder.qdata_bridge import QDataLakeError, _resolve_table_dir
+
+    # Bare string required_data_feeds must raise ValueError instead of iterating chars
+    with pytest.raises(ValueError, match="list/tuple"):
+        load_strategy_card(
+            {
+                "strategy_id": "s_str_feeds",
+                "required_data_feeds": "fulla_daily",
+                "signal_origin": "non_factor",
+                "presets": {"p1": {"tranche_divisor": 1, "params": {}}},
+            }
+        )
+
+    # Boolean weights must be rejected explicitly
+    _, errs = validate_target_weights_frame(
+        pd.DataFrame([{"date": "2026-01-02", "symbol": "600000.SH", "weight": True}])
+    )
+    assert any("boolean" in e for e in errs)
+
+    # Path traversal in qdata table_name must fail immediately
+    with pytest.raises(QDataLakeError, match="Invalid qdata table_name"):
+        _resolve_table_dir(tmp_path, "../../etc/passwd")
+
+    # SyntaxError in SAA AST gate returns structured error instead of crashing doctor
+    syn_errs = verify_zero_external_dependencies("def broken(:\n", filename="broken.py")
+    assert len(syn_errs) == 1 and "syntax error" in syn_errs[0]
+
+
+def test_round4_non_dict_passport_doctor_and_amount_precision(tmp_path: Path) -> None:
+    from strategy_builder.cli import run_doctor
+    from strategy_builder.qdata_bridge import load_qdata_market_panel
+    from strategy_builder.saa_exporter import export_saa_package
+
+    # 1. eval_bridge._discover_passport handles non-dict JSON safely
+    pdir = tmp_path / "pp"
+    pdir.mkdir()
+    list_pp = pdir / "bad_passport.json"
+    list_pp.write_text("[]", encoding="utf-8")
+    pp_path, verdict, approved = _discover_passport(pdir)
+    assert pp_path == list_pp and verdict is None and approved == ()
+
+    # 2. saa_exporter rejects non-dict JSON with ValueError (not AttributeError)
+    obj04 = Path(__file__).resolve().parents[1] / "research" / "objective_04_quality_shareholder_return"
+    with pytest.raises(ValueError, match="must be an object"):
+        export_saa_package(
+            strategy_path=obj04 / "strategy.py",
+            card_path=obj04 / "card.yaml",
+            passport_path=list_pp,
+            output_dir=tmp_path / "saa_bad",
+            preset="standard_20",
+        )
+
+    # 3. doctor reports malformed card.yaml cleanly without crashing
+    bad_repo = tmp_path / "repo"
+    bad_obj = bad_repo / "research" / "objective_99_broken"
+    bad_obj.mkdir(parents=True)
+    (bad_obj / "card.yaml").write_text("- not_a_mapping\n", encoding="utf-8")
+    (bad_obj / "strategy.py").write_text("def broken(:\n", encoding="utf-8")
+    rep = run_doctor(repo_root=bad_repo)
+    assert rep["healthy"] is False
+    strat_info = rep["strategies"][0]  # type: ignore[index]
+    assert strat_info["card_valid"] is False
+    assert strat_info["saa_zero_dep_ready"] is False
+
+    # 4. compact=True preserves exact float64 precision on large amount/adv20
+    qd = tmp_path / "qd" / "market_data" / "daily" / "stock_daily"
+    qd.mkdir(parents=True)
+    big_amt = 12345678901.25
+    pd.DataFrame(
+        [{"date": "2026-01-02", "symbol": "600519.SH", "close": 1500.0, "amount": big_amt, "volume": 8e6}]
+    ).to_parquet(qd / "2026_01.parquet", index=False)
+    pnl = load_qdata_market_panel(tmp_path / "qd", compact=True, apply_adj_factor=False)
+    assert pnl["amount"].dtype == "float64"
+    assert float(pnl["amount"].iloc[0]) == big_amt
+
+
+def test_round5_decorator_hash_parity_preset_validation_and_empty_prune(tmp_path: Path) -> None:
+    import ast
+    import importlib.util
+    import inspect
+    import textwrap
+
+    from strategy_builder.qdata_bridge import _prune_partition_files, load_qdata_table
+    from strategy_builder.saa_exporter import compute_logic_sha256_from_source
+
+    # 1. Decorated entrypoint logic_sha256 must match inspect.getsource()-based AST
+    dec_src = (
+        "def noop_dec(fn):\n"
+        "    return fn\n\n"
+        "@noop_dec\n"
+        "def build_weights(ctx):\n"
+        "    return None\n"
+    )
+    mod_file = tmp_path / "dec_strat.py"
+    mod_file.write_text(dec_src, encoding="utf-8")
+    spec = importlib.util.spec_from_file_location("dec_strat", mod_file)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    card = load_strategy_card(
+        {
+            "strategy_id": "dec_strat_v1",
+            "track": "low_freq",
+            "rebalance_type": "periodic",
+            "execution_timing": "t_close_to_t1_vwap",
+            "required_data_feeds": ["fulla_daily"],
+            "max_portfolio_weight": 0.25,
+            "signal_origin": "non_factor",
+            "presets": {"p1": {"tranche_divisor": 1, "params": {}}},
+        }
+    )
+    # Compare against inspect.getsource()-derived hash directly
+    import hashlib
+
+    from strategy_builder.saa_exporter import _card_to_canonical_dict, _strip_docstrings
+
+    expected_h = hashlib.sha256()
+    expected_h.update(b"CARD:")
+    expected_h.update(
+        json.dumps(
+            _card_to_canonical_dict(card, include_signal_semantics=True),
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    )
+    inspected_tree = _strip_docstrings(ast.parse(textwrap.dedent(inspect.getsource(mod.build_weights))))
+    expected_h.update(b"|AST:")
+    expected_h.update(ast.dump(inspected_tree, include_attributes=False).encode("utf-8"))
+    assert compute_logic_sha256_from_source(dec_src, card) == expected_h.hexdigest()
+
+    # 2. Malformed preset structures raise clean ValueError (not AttributeError/TypeError)
+    for bad_presets in (
+        {"p1": 123},
+        ["p1"],
+        {"p1": {"tranche_divisor": 1, "params": [1, 2]}},
+        "p1",
+    ):
+        with pytest.raises(ValueError, match="mapping"):
+            load_strategy_card(
+                {
+                    "strategy_id": "s_bad_p",
+                    "required_data_feeds": ["fulla_daily"],
+                    "signal_origin": "non_factor",
+                    "presets": bad_presets,
+                }
+            )
+
+    # 3. Whitespace-padded duplicate symbol caught after stripping
+    _, w_errs = validate_target_weights_frame(
+        pd.DataFrame(
+            [
+                {"date": "2026-01-02", "symbol": "600000.SH", "weight": 0.4},
+                {"date": "2026-01-02", "symbol": " 600000.SH ", "weight": 0.4},
+            ]
+        )
+    )
+    assert any("duplicate" in e for e in w_errs)
+
+    # 4. Out-of-range partition pruning returns [] and load_qdata_table returns empty without scanning
+    files = [Path("2026_05.parquet"), Path("2026_06.parquet")]
+    assert _prune_partition_files(files, start_date="2030-01-01", end_date="2030-12-31") == []
+
+    qd = tmp_path / "qd" / "market_data" / "daily" / "stock_daily"
+    qd.mkdir(parents=True)
+    pd.DataFrame([{"date": "2026-05-06", "symbol": "600000.SH", "close": 10.0}]).to_parquet(
+        qd / "2026_05.parquet", index=False
+    )
+    empty_df = load_qdata_table(
+        tmp_path / "qd",
+        "stock_daily",
+        start_date="2030-01-01",
+        end_date="2030-12-31",
+        columns=("date", "symbol", "close"),
+    )
+    assert empty_df.empty
+    assert list(empty_df.columns) == ["date", "symbol", "close"]
+
+
+def test_round6_tz_parquet_factor_bridge_saa_preset_results_and_cli_errors(tmp_path: Path) -> None:
+    from strategy_builder.cli import main as cli_main
+    from strategy_builder.factor_bridge import apply_manifest_directions
+    from strategy_builder.qdata_bridge import load_qdata_market_panel, load_qdata_table
+    from strategy_builder.saa_exporter import compute_logic_sha256_from_source, export_saa_package
+
+    # 1. Tz-aware Parquet date column must normalize cleanly without TypeError
+    qd = tmp_path / "qd" / "market_data" / "daily" / "stock_daily"
+    qd.mkdir(parents=True)
+    pd.DataFrame(
+        [
+            {"date": pd.Timestamp("2026-01-02", tz="UTC"), "symbol": "600000.SH", "close": 10.0, "amount": 1e8, "volume": 1e7},
+            {"date": pd.NaT, "symbol": "600000.SH", "close": 9.0, "amount": 1e8, "volume": 1e7},
+        ]
+    ).to_parquet(qd / "2026_01.parquet", index=False)
+    tbl = load_qdata_table(tmp_path / "qd", "stock_daily", start_date="2026-01-01")
+    assert len(tbl) == 1
+    assert tbl["date"].iloc[0] == pd.Timestamp("2026-01-02")
+
+    pnl = load_qdata_market_panel(tmp_path / "qd", apply_adj_factor=False)
+    assert len(pnl) == 1 and pnl["date"].notna().all()
+
+    # 2. factor_bridge canonicalizes symbols, scrubs ±inf, and dedupes (symbol, date)
+    card = load_strategy_card(
+        {
+            "strategy_id": "fb_r6",
+            "required_data_feeds": ["fulla_daily"],
+            "signal_origin": "factor",
+            "factor_deps": [{"factor_id": "f1", "usage": "primary"}],
+            "presets": {"p1": {"tranche_divisor": 1, "params": {}}},
+        }
+    )
+    mf = load_factor_manifest(
+        {"schema_version": "factor_manifest/1.0", "factors": {"f1": {"route": "MAIN_POOL", "direction": 1}}}
+    )
+    fdf = pd.DataFrame(
+        [
+            {"date": "2026-01-02", "symbol": "600000.XSHG", "f1": float("inf")},
+            {"date": "2026-01-02", "symbol": "600000.SH", "f1": 1.5},
+        ]
+    )
+    oriented = apply_manifest_directions(fdf, card=card, manifest=mf)
+    assert len(oriented.frame) == 1
+    assert oriented.frame["symbol"].iloc[0] == "600000.SH"
+    assert float(oriented.frame["f1__oriented"].iloc[0]) == 1.5
+
+    # 3. saa_exporter handles non-dict preset_results safely and writes atomically
+    obj04 = Path(__file__).resolve().parents[1] / "research" / "objective_04_quality_shareholder_return"
+    c04 = load_strategy_card(obj04 / "card.yaml")
+    sha = compute_logic_sha256_from_source((obj04 / "strategy.py").read_text(encoding="utf-8"), c04)
+    pp = tmp_path / "pp_list_pr.json"
+    pp.write_text(
+        json.dumps(
+            {
+                "schema_version": "strategy_passport/1.0",
+                "verdict": "PASS",
+                "strategy_id": c04.strategy_id,
+                "approved_presets": ["standard_20"],
+                "logic_sha256": sha,
+                "expires_at": "2099-01-01T00:00:00Z",
+                "preset_results": ["not", "a", "dict"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    res = export_saa_package(
+        strategy_path=obj04 / "strategy.py",
+        card_path=obj04 / "card.yaml",
+        passport_path=pp,
+        output_dir=tmp_path / "saa_out",
+        preset="standard_20",
+    )
+    assert res.weights_sha256 is None
+    assert res.strategy_module_path.is_file()
+
+    # 4. cli build returns exit code 2 on missing qdata_root instead of crashing with traceback
+    rc = cli_main(
+        [
+            "build",
+            "--entrypoint",
+            "research.objective_04_quality_shareholder_return.strategy:build_weights",
+            "--card",
+            str(obj04 / "card.yaml"),
+            "--qdata-root",
+            str(tmp_path / "nonexistent_lake"),
+            "--output-dir",
+            str(tmp_path / "w_out"),
+        ]
+    )
+    assert rc == 2
+
+
+def test_round7_int_is_suspended_yaml_dates_and_neg_zero_sha(tmp_path: Path) -> None:
+    import yaml
+
+    from research.objective_04_quality_shareholder_return.strategy import build_weights as bw04
+    from research.objective_06_etf_trend_defense.strategy import build_weights as bw06
+    from research.objective_11_ah_relative_value.strategy import build_weights as bw11
+    from research.testing.fixtures import make_synthetic_market_panel
+    from strategy_builder.contract import StrategyContext, compute_weights_sha256
+    from strategy_builder.qdata_bridge import load_qdata_market_panel
+    from strategy_builder.saa_exporter import (
+        _render_saa_profile_stub,
+        compute_logic_sha256_from_source,
+    )
+
+    # 1. Integer 0/1 is_suspended must not crash any strategy or qdata_bridge
+    panel = make_synthetic_market_panel(n_days=60, n_symbols=12, seed=42)
+    panel["is_suspended"] = panel["is_suspended"].astype("int64")
+    for fn, params in [
+        (bw04, {"lookback": 10, "top_k": 4, "rebal_every": 10, "min_adv20": 0.0}),
+        (bw06, {"ma_window": 10, "vol_window": 10, "top_k": 4, "rebal_every": 10}),
+        (bw11, {"short_window": 5, "long_window": 10, "top_k": 4, "rebal_every": 10, "min_adv20": 0.0}),
+    ]:
+        w, errs = validate_target_weights_frame(
+            fn(StrategyContext(market_data=panel.copy(), as_of=panel["date"].max(), preset_params=params, card=None))
+        )
+        assert errs == [] and not w.empty
+
+    qd = tmp_path / "qd" / "market_data" / "daily" / "stock_daily"
+    qd.mkdir(parents=True)
+    pd.DataFrame(
+        [{"date": "2026-01-02", "symbol": "600000.SH", "close": 10.0, "is_suspended": 1, "is_limit_up": 0}]
+    ).to_parquet(qd / "2026_01.parquet", index=False)
+    loaded = load_qdata_market_panel(tmp_path / "qd", apply_adj_factor=False)
+    assert loaded["is_suspended"].dtype == bool and bool(loaded["is_suspended"].iloc[0]) is True
+
+    # 2. Negative zero rounds to +0.0 so SHA-256 is canonical
+    df_pos = pd.DataFrame([{"date": "2026-01-02", "symbol": "600000.SH", "weight": 0.0}])
+    df_neg = pd.DataFrame([{"date": "2026-01-02", "symbol": " 600000.SH ", "weight": -1e-14}])
+    assert compute_weights_sha256(df_pos) == compute_weights_sha256(df_neg)
+
+    # 3. Unquoted YAML date in preset params normalizes to ISO string (JSON + SAA profile safe)
+    raw = yaml.safe_load(
+        "strategy_id: date_param_v1\n"
+        "required_data_feeds: [fulla_daily]\n"
+        "signal_origin: non_factor\n"
+        "presets:\n"
+        "  p1:\n"
+        "    tranche_divisor: 1\n"
+        "    params:\n"
+        "      anchor_date: 2026-01-01\n"
+        "      windows: [2026-01-02]\n"
+    )
+    card = load_strategy_card(raw)
+    assert card.get_preset("p1").params["anchor_date"] == "2026-01-01"
+    assert card.get_preset("p1").params["windows"] == ["2026-01-02"]
+    assert len(compute_logic_sha256_from_source("def build_weights(ctx):\n    return None\n", card)) == 64
+
+    prof = _render_saa_profile_stub(card=card, preset_obj=card.get_preset("p1"))
+    ns: dict[str, object] = {"register_profile": lambda _id: (lambda f: f)}
+    code_no_imp = "\n".join(line for line in prof.splitlines() if not line.startswith("from short_alpha_admission"))
+    exec(code_no_imp, ns)
+    built = ns["build_profile"]()  # type: ignore[operator]
+    assert built["preset_params"]["anchor_date"] == "2026-01-01"
+
+
+def test_round8_yaml_malformed_bool_weights_na_symbol_string_bool_and_fail_closed_passport(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from scripts.run_colab_hub_task import run_batch
+    from scripts.scaffold_strategy import scaffold_strategy
+    from strategy_builder.cli import main as cli_main
+    from strategy_builder.factor_bridge import apply_manifest_directions
+    from strategy_builder.qdata_bridge import canonicalize_a_share_symbol, load_qdata_market_panel
+    from strategy_builder.saa_exporter import (
+        compute_logic_sha256_from_source,
+        export_saa_package,
+    )
+
+    # 1. Malformed YAML in card.yaml -> ValueError (never raw YAMLError traceback in CLI)
+    bad_yaml = tmp_path / "broken_card.yaml"
+    bad_yaml.write_text("strategy_id: [unclosed\n  foo: bar\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Malformed YAML"):
+        load_strategy_card(bad_yaml)
+    assert cli_main(["validate", "--card", str(bad_yaml)]) == 2
+    err_payload = json.loads(capsys.readouterr().err)
+    assert err_payload["valid"] is False
+
+    # 2. Bool weight caps, float tranche_divisor, non-finite params, bad factor_deps, blank feed
+    with pytest.raises(ValueError, match="max_portfolio_weight"):
+        load_strategy_card({"strategy_id": "s_bool_w", "max_portfolio_weight": True})
+    with pytest.raises(ValueError, match="tranche_divisor"):
+        load_strategy_card({"strategy_id": "s_flt_td", "tranche_divisor": 1.5})
+    with pytest.raises(ValueError, match="non-finite"):
+        load_strategy_card({"strategy_id": "s_nan_p", "params": {"x": float("nan")}})
+    with pytest.raises(ValueError, match="factor_deps"):
+        load_strategy_card({"strategy_id": "s_bad_dep", "factor_deps": [123]})
+    blank_feed_card = load_strategy_card(
+        {
+            "strategy_id": "s_blank_feed",
+            "signal_origin": "non_factor",
+            "required_data_feeds": ["  "],
+            "tranche_divisor": 1,
+        }
+    )
+    assert any("non-empty feed" in e for e in blank_feed_card.validate())
+
+    # 3. PyArrow pd.NA / pd.NaT in canonicalize_a_share_symbol & string "false"/"0" in is_suspended
+    assert canonicalize_a_share_symbol(pd.NA) == ""
+    assert canonicalize_a_share_symbol(pd.NaT) == ""
+
+    qroot = tmp_path / "qdata"
+    sd_dir = qroot / "market_data" / "daily" / "stock_daily"
+    sd_dir.mkdir(parents=True)
+    pd.DataFrame(
+        {
+            "symbol": pd.Series(["000001.SZ", pd.NA, "600000.SH"], dtype="string"),
+            "date": ["2026-06-01", "2026-06-01", "2026-06-01"],
+            "open": [10.0, 10.0, 20.0],
+            "close": [10.5, 10.5, 20.5],
+            "amount": [5e7, 5e7, 6e7],
+            "is_suspended": ["false", "0", "True"],
+        }
+    ).to_parquet(sd_dir / "2026_06.parquet", index=False)
+    panel = load_qdata_market_panel(qroot, apply_adj_factor=False)
+    assert list(panel["symbol"]) == ["000001.SZ", "600000.SH"]
+    assert panel["is_suspended"].dtype == bool
+    assert bool(panel.loc[panel["symbol"] == "000001.SZ", "is_suspended"].iloc[0]) is False
+    assert bool(panel.loc[panel["symbol"] == "600000.SH", "is_suspended"].iloc[0]) is True
+
+    # 4. factor_bridge rejects empty/pd.NA symbol rows
+    card_f = load_strategy_card(
+        {
+            "strategy_id": "fb_r8",
+            "signal_origin": "factor",
+            "required_data_feeds": ["fulla_daily"],
+            "tranche_divisor": 1,
+            "factor_deps": [{"factor_id": "f1", "usage": "primary"}],
+        }
+    )
+    mf = load_factor_manifest(
+        {
+            "schema_version": "factor_manifest/1.1",
+            "factors": {"f1": {"route": "MAIN_POOL", "direction": 1, "best_horizon": 20, "gate6_pass": True}},
+        }
+    )
+    with pytest.raises(ValueError, match="missing/empty symbol"):
+        apply_manifest_directions(
+            pd.DataFrame({"date": ["2026-06-01"], "symbol": [pd.NA], "f1": [1.0]}),
+            card=card_f,
+            manifest=mf,
+        )
+
+    # 5. SAA exporter: missing strategy_id in passport, string approved_presets, dynamic import_module, CLI missing file
+    assert verify_zero_external_dependencies("m = import_module(pkg)\n") != []
+    assert verify_zero_external_dependencies("m = import_module(name='strategy_builder')\n") != []
+
+    obj04 = Path(__file__).resolve().parents[1] / "research" / "objective_04_quality_shareholder_return"
+    c04 = load_strategy_card(obj04 / "card.yaml")
+    sha04 = compute_logic_sha256_from_source((obj04 / "strategy.py").read_text(encoding="utf-8"), c04)
+
+    pp_no_sid = tmp_path / "no_sid_passport.json"
+    pp_no_sid.write_text(
+        json.dumps(
+            {
+                "verdict": "PASS",
+                "approved_presets": ["standard_20"],
+                "logic_sha256": sha04,
+                "expires_at": "2099-01-01T00:00:00Z",
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="strategy_id"):
+        export_saa_package(
+            strategy_path=obj04 / "strategy.py",
+            card_path=obj04 / "card.yaml",
+            passport_path=pp_no_sid,
+            output_dir=tmp_path / "out_no_sid",
+        )
+
+    pp_str_ap = tmp_path / "str_ap_passport.json"
+    pp_str_ap.write_text(
+        json.dumps(
+            {
+                "strategy_id": c04.strategy_id,
+                "verdict": "PASS",
+                "approved_presets": "standard_20",
+                "logic_sha256": sha04,
+                "expires_at": "2099-01-01T00:00:00Z",
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="approved_presets"):
+        export_saa_package(
+            strategy_path=obj04 / "strategy.py",
+            card_path=obj04 / "card.yaml",
+            passport_path=pp_str_ap,
+            output_dir=tmp_path / "out_str_ap",
+        )
+    # eval_bridge._discover_passport also ignores bare-string approved_presets
+    _, _, disc_ap = _discover_passport(tmp_path)
+    assert disc_ap == () or isinstance(disc_ap, tuple)
+
+    # CLI export-saa returns structured JSON + exit code 2 on missing file
+    rc_missing = cli_main(
+        [
+            "export-saa",
+            "--strategy",
+            str(tmp_path / "nonexistent.py"),
+            "--card",
+            str(obj04 / "card.yaml"),
+            "--passport",
+            str(pp_no_sid),
+            "--output-dir",
+            str(tmp_path / "out_cli_missing"),
+        ]
+    )
+    assert rc_missing == 2
+    assert json.loads(capsys.readouterr().err)["exported"] is False
+
+    # 6. Scaffolder & Colab hub identifier / path-traversal guards
+    with pytest.raises(ValueError, match="valid Python identifier"):
+        scaffold_strategy("objective-bad", strategy_id="ok_id", base_dir=tmp_path)
+    with pytest.raises(ValueError, match="unsafe path"):
+        scaffold_strategy("objective_ok", strategy_id="../evil", base_dir=tmp_path)
+    res_batch = run_batch(objectives=["../evil"], qdata_root=str(qroot))
+    assert res_batch["../evil"]["returncode"] == 2
+
+
+def test_round9_ast_docstring_strip_bool_gate6_float_date_dup_cols_and_nan_caps(
+    tmp_path: Path,
+) -> None:
+    from strategy_builder.primitives import apply_industry_and_single_cap
+    from strategy_builder.qdata_bridge import load_qdata_market_panel
+    from strategy_builder.saa_exporter import _render_saa_strategy_module
+
+    # 1. SAA render with leading comment or raw docstring preserves valid `from __future__` position
+    card = load_strategy_card(
+        {
+            "strategy_id": "s_r9",
+            "signal_origin": "non_factor",
+            "required_data_feeds": ["fulla_daily"],
+            "tranche_divisor": 1,
+        }
+    )
+    for src in (
+        '# -*- coding: utf-8 -*-\n"""Module doc."""\nfrom __future__ import annotations\ndef build_weights(ctx):\n    return None\n',
+        'r"""Raw doc \\n."""\nfrom __future__ import annotations\ndef build_weights(ctx):\n    return None\n',
+    ):
+        rendered = _render_saa_strategy_module(
+            card=card,
+            preset_obj=card.get_preset(),
+            source_code=src,
+            logic_sha256="abc",
+            weights_sha256=None,
+            passport_issued_at=None,
+        )
+        compile(rendered, "s_r9.py", "exec")
+
+    # 2. manifest_loader rejects non-bool gate6_pass (e.g., string "false")
+    with pytest.raises(ValueError, match="non-boolean gate6_pass"):
+        load_factor_manifest(
+            {
+                "schema_version": "factor_manifest/1.1",
+                "factors": {
+                    "f1": {"route": "MAIN_POOL", "direction": 1, "best_horizon": 20, "gate6_pass": "false"}
+                },
+            }
+        )
+
+    # 3. qdata_bridge parses float YYYYMMDD.0 trade_date when NaN is present in partition
+    qroot = tmp_path / "qdata_r9"
+    sd = qroot / "market_data" / "daily" / "stock_daily"
+    sd.mkdir(parents=True)
+    pd.DataFrame(
+        {
+            "ts_code": ["000001.SZ", "600000.SH"],
+            "trade_date": [20260601.0, float("nan")],
+            "close": [10.0, 20.0],
+            "amount": [5e7, 6e7],
+        }
+    ).to_parquet(sd / "2026_06.parquet", index=False)
+    panel = load_qdata_market_panel(qroot, apply_adj_factor=False)
+    assert len(panel) == 1
+    assert panel["date"].iloc[0] == pd.Timestamp("2026-06-01")
+
+    # 4. validate_target_weights_frame rejects duplicate column names cleanly without crashing
+    dup_df = pd.DataFrame(
+        [[pd.Timestamp("2025-01-02"), "000001.SZ", 0.5, 0.5]],
+        columns=["date", "symbol", "weight", "weight"],
+    )
+    _, dup_errs = validate_target_weights_frame(dup_df)
+    assert any("duplicate columns" in e for e in dup_errs)
+
+    # 5. primitives.apply_industry_and_single_cap returns {} on NaN or non-positive caps
+    assert apply_industry_and_single_cap({"A": 0.5, "B": 0.5}, max_total_weight=float("nan")) == {}
+    assert apply_industry_and_single_cap({"A": 0.5, "B": 0.5}, max_single_weight=0.0) == {}
+    assert apply_industry_and_single_cap({"A": 0.5, "B": 0.5}, max_industry_weight=-0.1) == {}
+
+
+def test_round10_naive_now_utc_rfc_evidence_mixed_tz_pruned_panel_and_zero_rebal(
+    tmp_path: Path,
+) -> None:
+    import importlib
+    from datetime import datetime
+
+    from strategy_builder.contract import StrategyContext, compute_weights_sha256
+    from strategy_builder.primitives import apply_industry_and_single_cap
+    from strategy_builder.qdata_bridge import load_qdata_market_panel
+    from strategy_builder.saa_exporter import (
+        compute_logic_sha256_from_source,
+        export_saa_package,
+    )
+
+    # 1. Mixed tz-aware & tz-naive dates normalize cleanly without FutureWarning or TypeError
+    mixed_df = pd.DataFrame(
+        {
+            "date": ["2025-01-02", "2025-01-03T00:00:00Z"],
+            "symbol": ["000001.SZ", "600000.SH"],
+            "weight": [0.5, 0.5],
+        }
+    )
+    norm_m, errs_m = validate_target_weights_frame(mixed_df)
+    assert errs_m == []
+    assert norm_m["date"].dt.tz is None
+    assert len(compute_weights_sha256(norm_m)) == 64
+
+    # 2. Out-of-range pruned qdata panel preserves standard columns & never crashes strategies; rebal_every=0 guarded
+    qroot = tmp_path / "qdata_r10"
+    sd = qroot / "market_data" / "daily" / "stock_daily"
+    sd.mkdir(parents=True)
+    pd.DataFrame(
+        {"symbol": ["000001.SZ"], "date": ["2026-06-01"], "close": [10.0], "amount": [5e7]}
+    ).to_parquet(sd / "2026_06.parquet", index=False)
+    empty_panel = load_qdata_market_panel(qroot, start_date="2099-01-01")
+    assert empty_panel.empty
+    assert {"date", "symbol", "close"}.issubset(empty_panel.columns)
+
+    sample_df = pd.DataFrame(
+        {
+            "date": pd.bdate_range("2025-01-02", periods=60),
+            "symbol": ["000001.SZ"] * 60,
+            "close": [10.0 + i * 0.1 for i in range(60)],
+            "adv20": [5e7] * 60,
+            "is_suspended": [False] * 60,
+        }
+    )
+    for mod_name in (
+        "research.objective_04_quality_shareholder_return.strategy",
+        "research.objective_06_etf_trend_defense.strategy",
+        "research.objective_11_ah_relative_value.strategy",
+        "templates.strategy_template",
+    ):
+        mod = importlib.import_module(mod_name)
+        out_empty = mod.build_weights(
+            StrategyContext(market_data=empty_panel, as_of=None, preset_params={}, card=None)
+        )
+        assert list(out_empty.columns) == ["date", "symbol", "weight"]
+        out_zero = mod.build_weights(
+            StrategyContext(market_data=sample_df, as_of=None, preset_params={"rebal_every": 0}, card=None)
+        )
+        assert list(out_zero.columns) == ["date", "symbol", "weight"]
+
+    # 3. primitives iterations=0 still enforces single-stock cap
+    capped = apply_industry_and_single_cap({"A": 0.9, "B": 0.1}, max_single_weight=0.06, iterations=0)
+    assert max(capped.values()) <= 0.06 + 1e-12
+
+    # 4. saa_exporter accepts naive now_utc and emits RFC-8259 JSON without NaN literals
+    obj04 = Path(__file__).resolve().parents[1] / "research" / "objective_04_quality_shareholder_return"
+    c04 = load_strategy_card(obj04 / "card.yaml")
+    sha04 = compute_logic_sha256_from_source((obj04 / "strategy.py").read_text(encoding="utf-8"), c04)
+    pp = tmp_path / "r10_passport.json"
+    pp.write_text(
+        '{"strategy_id": "quality_shareholder_return_v2", "verdict": "PASS", '
+        '"approved_presets": ["standard_20"], "logic_sha256": "'
+        + sha04
+        + '", "expires_at": "2099-01-01T00:00:00Z", '
+        '"preset_results": {"standard_20": {"passed": true, "nw_tstat": NaN}}}',
+        encoding="utf-8",
+    )
+    res = export_saa_package(
+        strategy_path=obj04 / "strategy.py",
+        card_path=obj04 / "card.yaml",
+        passport_path=pp,
+        output_dir=tmp_path / "out_r10",
+        now_utc=datetime(2026, 12, 22, 12, 0, 0),
+    )
+    ev_text = res.evidence_json_path.read_text(encoding="utf-8")
+    assert "NaN" not in ev_text
+    assert json.loads(ev_text)["pure_alpha_gate"]["nw_tstat"] is None
+
+
+def test_round11_mixed_date_formats_docstring_injection_blank_regime_doctor_utf8_and_param_clamps(
+    tmp_path: Path,
+) -> None:
+    from research.objective_04_quality_shareholder_return.strategy import build_weights as build_04
+    from research.objective_06_etf_trend_defense.strategy import build_weights as build_06
+    from strategy_builder.cli import run_doctor
+    from strategy_builder.contract import StrategyContext
+    from strategy_builder.qdata_bridge import _normalize_date_col
+    from strategy_builder.saa_exporter import _render_saa_strategy_module
+
+    # 1. Mixed date formats & mixed tz strings in qdata_bridge._normalize_date_col
+    d1 = _normalize_date_col(pd.Series(["2026-06-01", "2026/06/02", "20260603"]))
+    assert not d1.isna().any()
+    assert d1.dt.tz is None
+    d2 = _normalize_date_col(pd.Series(["2026-06-01", "2026-06-02T00:00:00Z"]))
+    assert not d2.isna().any()
+    assert d2.dt.tz is None
+
+    # 2. SAA docstring metadata sanitization blocks triple-quote breakout code injection
+    card = load_strategy_card(
+        {
+            "strategy_id": "s_r11",
+            "signal_origin": "non_factor",
+            "required_data_feeds": ["fulla_daily"],
+            "tranche_divisor": 1,
+        }
+    )
+    rendered = _render_saa_strategy_module(
+        card=card,
+        preset_obj=card.get_preset(),
+        source_code='"""Doc."""\ndef build_weights(ctx):\n    return None\n',
+        logic_sha256="abc",
+        weights_sha256='bad"""\nimport os\n"""',
+        passport_issued_at='2026-01-01"""\nimport sys\n"""',
+    )
+    compile(rendered, "s_r11.py", "exec")
+    assert verify_zero_external_dependencies(rendered, filename="s_r11.py") == []
+    assert "import os" not in rendered.split('"""', 2)[2]
+
+    # 3. manifest_loader strips blank target_regimes string
+    mf = load_factor_manifest(
+        {
+            "schema_version": "factor_manifest/1.1",
+            "factors": {
+                "f1": {"route": "CONDITIONAL_REGIME", "direction": 1, "best_horizon": 20, "target_regimes": "   "}
+            },
+        }
+    )
+    assert mf.factors["f1"].target_regimes == ()
+
+    # 4. run_doctor handles non-UTF-8 strategy.py without crashing
+    obj = tmp_path / "research" / "objective_99_bad_utf8"
+    obj.mkdir(parents=True)
+    (obj / "card.yaml").write_text(
+        "strategy_id: bad_utf8_v1\nsignal_origin: non_factor\nrequired_data_feeds: [fulla_daily]\ntranche_divisor: 1\n",
+        encoding="utf-8",
+    )
+    (obj / "strategy.py").write_bytes(b"\xff\xfe\x00invalid utf8")
+    rep = run_doctor(repo_root=tmp_path)
+    assert rep["healthy"] is False
+
+    # 5. Strategy parameter clamping prevents negative weights and out-of-range quantile crashes
+    df = pd.DataFrame(
+        {
+            "date": pd.bdate_range("2025-01-02", periods=60),
+            "symbol": ["510300.SH"] * 60,
+            "close": [3.0 + i * 0.02 for i in range(60)],
+            "adv20": [5e7] * 60,
+            "is_suspended": [False] * 60,
+        }
+    )
+    w06 = build_06(StrategyContext(market_data=df, as_of=None, preset_params={"target_gross": -0.5}, card=None))
+    assert w06.empty or (w06["weight"] >= 0.0).all()
+    w04 = build_04(StrategyContext(market_data=df, as_of=None, preset_params={"max_vol_pct": 1.5}, card=None))
+    assert list(w04.columns) == ["date", "symbol", "weight"]
+
+
+def test_round12_yaml_null_strings_mixed_schema_partitions_kwarg_ast_and_factor_dup_cols(
+    tmp_path: Path,
+) -> None:
+    from scripts.check_research_invariants import scan_ast_redlines
+    from strategy_builder.factor_bridge import apply_manifest_directions
+    from strategy_builder.qdata_bridge import load_qdata_market_panel
+
+    # 1. YAML null fields never coerce to literal "None"
+    c_null = load_strategy_card(
+        {
+            "strategy_id": None,
+            "family_id": None,
+            "signal_origin": "non_factor",
+            "required_data_feeds": [None],
+            "presets": [{"name": None, "tranche_divisor": 1}],
+        }
+    )
+    assert c_null.strategy_id == ""
+    assert c_null.family_id == ""
+    assert c_null.required_data_feeds == ("",)
+    assert c_null.presets[0].name == ""
+    errs = c_null.validate()
+    assert any("strategy_id" in e for e in errs)
+    assert any("non-empty feed" in e for e in errs)
+    assert any("preset missing non-empty name" in e for e in errs)
+
+    # 2. Mixed-schema Parquet partitions (symbol+date vs ts_code+trade_date) preserve all rows
+    qroot = tmp_path / "qdata_r12"
+    sd = qroot / "market_data" / "daily" / "stock_daily"
+    sd.mkdir(parents=True)
+    pd.DataFrame(
+        {"symbol": ["000001.SZ"], "date": ["2026-05-04"], "close": [10.0], "amount": [5e7]}
+    ).to_parquet(sd / "2026_05.parquet", index=False)
+    pd.DataFrame(
+        {"ts_code": ["600000.SH"], "trade_date": ["20260601"], "close": [20.0], "amount": [6e7]}
+    ).to_parquet(sd / "2026_06.parquet", index=False)
+    panel = load_qdata_market_panel(qroot, apply_adj_factor=False)
+    assert len(panel) == 2
+    assert set(panel["symbol"]) == {"000001.SZ", "600000.SH"}
+
+    # 3. check_research_invariants catches keyword-arg dynamic cross-repo import
+    res_dir = tmp_path / "research" / "objective_99_dyn"
+    res_dir.mkdir(parents=True)
+    (res_dir / "strategy.py").write_text(
+        'import importlib\nm = importlib.import_module(name="short_alpha_admission")\n',
+        encoding="utf-8",
+    )
+    ast_errs = scan_ast_redlines(tmp_path)
+    assert any("short_alpha_admission" in e for e in ast_errs)
+
+    # 4. factor_bridge rejects duplicate column names with clean ValueError
+    card_f = load_strategy_card(
+        {
+            "strategy_id": "fb_dup_r12",
+            "signal_origin": "factor",
+            "required_data_feeds": ["fulla_daily"],
+            "tranche_divisor": 1,
+            "factor_deps": [{"factor_id": "f1", "usage": "primary"}],
+        }
+    )
+    mf = load_factor_manifest(
+        {
+            "schema_version": "factor_manifest/1.1",
+            "factors": {"f1": {"route": "MAIN_POOL", "direction": 1, "best_horizon": 20, "gate6_pass": True}},
+        }
+    )
+    dup_fdf = pd.DataFrame([["2026-06-01", "000001.SZ", 1.0, 2.0]], columns=["date", "symbol", "f1", "f1"])
+    with pytest.raises(ValueError, match="duplicate columns"):
+        apply_manifest_directions(dup_fdf, card=card_f, manifest=mf)

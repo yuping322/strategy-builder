@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import math
+import re
 from dataclasses import dataclass, field
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -23,6 +26,11 @@ ALLOWED_FACTOR_USAGES = ("primary", "gate", "overlay")
 ALLOWED_SIGNAL_SEMANTICS = ("auto", "target_portfolio", "entry_cohort")
 REQUIRED_WEIGHT_COLUMNS = ("date", "symbol", "weight")
 MAX_PRESETS = 3
+SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+
+
+def is_safe_identifier(value: str) -> bool:
+    return bool(value) and ".." not in value and bool(SAFE_IDENTIFIER_RE.match(value))
 
 
 @dataclass(frozen=True)
@@ -53,8 +61,14 @@ class PresetSpec:
         errs: list[str] = []
         if not self.name or not isinstance(self.name, str):
             errs.append("preset missing non-empty name")
+        elif not is_safe_identifier(self.name):
+            errs.append(f"preset name {self.name!r} contains unsafe path characters")
         if rebalance_type == "periodic":
-            if self.tranche_divisor is None or int(self.tranche_divisor) < 1:
+            if (
+                self.tranche_divisor is None
+                or isinstance(self.tranche_divisor, bool)
+                or int(self.tranche_divisor) < 1
+            ):
                 errs.append(
                     f"preset[{self.name}] periodic strategy requires tranche_divisor >= 1"
                 )
@@ -99,6 +113,8 @@ class StrategyCard:
         errs: list[str] = []
         if not self.strategy_id or not isinstance(self.strategy_id, str):
             errs.append("strategy_id must be a non-empty string")
+        elif not is_safe_identifier(self.strategy_id):
+            errs.append(f"strategy_id {self.strategy_id!r} contains unsafe path characters")
         if self.track not in ALLOWED_TRACKS:
             errs.append(f"invalid track={self.track!r}; allowed={ALLOWED_TRACKS}")
         if self.rebalance_type not in ALLOWED_REBALANCE_TYPES:
@@ -116,8 +132,8 @@ class StrategyCard:
                 f"invalid signal_semantics={self.signal_semantics!r}; "
                 f"allowed={ALLOWED_SIGNAL_SEMANTICS}"
             )
-        if not self.required_data_feeds:
-            errs.append("required_data_feeds must declare at least one feed")
+        if not self.required_data_feeds or any(not str(f).strip() for f in self.required_data_feeds):
+            errs.append("required_data_feeds must declare at least one non-empty feed")
         if not (0.0 < self.max_portfolio_weight <= 1.0):
             errs.append("max_portfolio_weight must be in (0, 1]")
         if not (0.0 < self.max_single_stock_weight <= 1.0):
@@ -131,8 +147,13 @@ class StrategyCard:
             )
         if self.signal_origin == "factor" and not self.factor_deps:
             errs.append("signal_origin='factor' requires non-empty factor_deps")
+        seen_deps: set[tuple[str, str]] = set()
         for dep in self.factor_deps:
             errs.extend(dep.validate())
+            key = (dep.factor_id, dep.usage)
+            if key in seen_deps:
+                errs.append(f"duplicate factor_deps entry: {dep.factor_id!r} ({dep.usage})")
+            seen_deps.add(key)
         if len(self.presets) == 0:
             errs.append("card must define at least 1 preset")
         if len(self.presets) > MAX_PRESETS:
@@ -165,9 +186,15 @@ class StrategyBuilder(Protocol):
     def __call__(self, ctx: StrategyContext) -> pd.DataFrame: ...
 
 
+def _as_str(val: Any, default: str = "") -> str:
+    return default if val is None else str(val)
+
+
 def _parse_factor_deps(raw_deps: Any) -> tuple[FactorDependency, ...]:
     if not raw_deps:
         return ()
+    if not isinstance(raw_deps, (list, tuple)):
+        raise ValueError(f"factor_deps must be a list/tuple, got {type(raw_deps).__name__}")
     out: list[FactorDependency] = []
     for item in raw_deps:
         if isinstance(item, str):
@@ -175,11 +202,56 @@ def _parse_factor_deps(raw_deps: Any) -> tuple[FactorDependency, ...]:
         elif isinstance(item, dict):
             out.append(
                 FactorDependency(
-                    factor_id=str(item.get("factor_id", "")),
-                    usage=str(item.get("usage", "primary")),
+                    factor_id=_as_str(item.get("factor_id"), ""),
+                    usage=_as_str(item.get("usage"), "primary"),
                 )
             )
+        else:
+            raise ValueError(
+                f"factor_deps entries must be string or mapping, got {type(item).__name__}"
+            )
     return tuple(out)
+
+
+def _parse_tranche_divisor(td: Any) -> int | None:
+    if td is None:
+        return None
+    if isinstance(td, bool):
+        return td  # Preserve bool so PresetSpec.validate() rejects it explicitly
+    if isinstance(td, float) and not td.is_integer():
+        raise ValueError(f"tranche_divisor must be an integer, got float {td!r}")
+    return int(td)
+
+
+def _parse_float_field(raw: dict[str, Any], key: str, default: float) -> float:
+    val = raw.get(key)
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        raise ValueError(f"{key} must be numeric, got bool {val!r}")
+    return float(val)
+
+
+def _normalize_param_value(val: Any) -> Any:
+    if isinstance(val, float) and not math.isfinite(val):
+        raise ValueError(f"preset params must not contain non-finite float {val!r}")
+    if isinstance(val, (datetime, date)):
+        return val.isoformat()
+    if isinstance(val, dict):
+        return {str(k): _normalize_param_value(v) for k, v in val.items()}
+    if isinstance(val, list):
+        return [_normalize_param_value(v) for v in val]
+    if isinstance(val, tuple):
+        return [_normalize_param_value(v) for v in val]
+    return val
+
+
+def _require_params_dict(raw_params: Any, context: str) -> dict[str, Any]:
+    if raw_params is None:
+        return {}
+    if not isinstance(raw_params, dict):
+        raise ValueError(f"{context} params must be a mapping, got {type(raw_params).__name__}")
+    return {str(k): _normalize_param_value(v) for k, v in raw_params.items()}
 
 
 def _parse_presets(data: dict[str, Any]) -> tuple[PresetSpec, ...]:
@@ -189,48 +261,74 @@ def _parse_presets(data: dict[str, Any]) -> tuple[PresetSpec, ...]:
         return (
             PresetSpec(
                 name="default",
-                params=dict(data.get("params", {}) or {}),
-                tranche_divisor=int(top_td) if top_td is not None else None,
+                params=_require_params_dict(data.get("params"), "default preset"),
+                tranche_divisor=_parse_tranche_divisor(top_td),
                 description="default preset",
             ),
         )
     out: list[PresetSpec] = []
     if isinstance(raw_presets, dict):
         for name, cfg in raw_presets.items():
-            cfg = cfg or {}
+            if cfg is None:
+                cfg = {}
+            if not isinstance(cfg, dict):
+                raise ValueError(
+                    f"preset[{name}] must be a mapping, got {type(cfg).__name__}"
+                )
             td = cfg.get("tranche_divisor", top_td)
+            raw_params = cfg["params"] if "params" in cfg else cfg
             out.append(
                 PresetSpec(
-                    name=str(name),
-                    params=dict(cfg.get("params", cfg) or {}),
-                    tranche_divisor=int(td) if td is not None else None,
-                    description=str(cfg.get("description", "")),
+                    name=_as_str(name, ""),
+                    params=_require_params_dict(raw_params, f"preset[{name}]"),
+                    tranche_divisor=_parse_tranche_divisor(td),
+                    description=_as_str(cfg.get("description"), ""),
                 )
             )
     elif isinstance(raw_presets, list):
-        for cfg in raw_presets:
-            cfg = cfg or {}
+        for idx, cfg in enumerate(raw_presets):
+            if cfg is None:
+                cfg = {}
+            if not isinstance(cfg, dict):
+                raise ValueError(
+                    f"presets[{idx}] must be a mapping, got {type(cfg).__name__}"
+                )
             td = cfg.get("tranche_divisor", top_td)
             out.append(
                 PresetSpec(
-                    name=str(cfg.get("name", "")),
-                    params=dict(cfg.get("params", {}) or {}),
-                    tranche_divisor=int(td) if td is not None else None,
-                    description=str(cfg.get("description", "")),
+                    name=_as_str(cfg.get("name"), ""),
+                    params=_require_params_dict(cfg.get("params"), f"presets[{idx}]"),
+                    tranche_divisor=_parse_tranche_divisor(td),
+                    description=_as_str(cfg.get("description"), ""),
                 )
             )
+    else:
+        raise ValueError(f"presets must be a mapping or list, got {type(raw_presets).__name__}")
     return tuple(out)
 
 
 def load_strategy_card(card_source: str | Path | dict[str, Any]) -> StrategyCard:
     if isinstance(card_source, (str, Path)):
-        raw = yaml.safe_load(Path(card_source).read_text(encoding="utf-8")) or {}
+        try:
+            loaded = yaml.safe_load(Path(card_source).read_text(encoding="utf-8"))
+        except yaml.YAMLError as exc:
+            raise ValueError(f"Malformed YAML in StrategyCard: {exc}") from exc
+        raw = {} if loaded is None else loaded
     elif isinstance(card_source, dict):
         raw = dict(card_source)
     else:
         raise TypeError(f"Unsupported card_source type: {type(card_source)!r}")
 
-    feeds = raw.get("required_data_feeds") or []
+    if not isinstance(raw, dict):
+        raise ValueError(f"StrategyCard root must be a mapping, got {type(raw).__name__}")
+
+    raw_feeds = raw.get("required_data_feeds")
+    if raw_feeds is None:
+        feeds: list[Any] | tuple[Any, ...] = []
+    elif isinstance(raw_feeds, (list, tuple)):
+        feeds = raw_feeds
+    else:
+        raise ValueError(f"required_data_feeds must be a list/tuple, got {type(raw_feeds).__name__}")
     sig_def = raw.get("signal_definition") or {}
     if not isinstance(sig_def, dict):
         sig_def = {}
@@ -239,24 +337,33 @@ def load_strategy_card(card_source: str | Path | dict[str, Any]) -> StrategyCard
     ).strip().lower()
 
     return StrategyCard(
-        strategy_id=str(raw.get("strategy_id", "")),
-        track=str(raw.get("track", "low_freq")),
-        rebalance_type=str(raw.get("rebalance_type", "periodic")),
-        execution_timing=str(raw.get("execution_timing", "t_close_to_t1_vwap")),
-        required_data_feeds=tuple(str(f) for f in feeds),
-        max_portfolio_weight=float(raw.get("max_portfolio_weight", 0.25)),
-        max_single_stock_weight=float(raw.get("max_single_stock_weight", 0.06)),
-        max_industry_weight=float(raw.get("max_industry_weight", 0.20)),
-        signal_origin=str(raw.get("signal_origin", "factor")),
+        strategy_id=_as_str(raw.get("strategy_id"), ""),
+        track=_as_str(raw.get("track"), "low_freq"),
+        rebalance_type=_as_str(raw.get("rebalance_type"), "periodic"),
+        execution_timing=_as_str(raw.get("execution_timing"), "t_close_to_t1_vwap"),
+        required_data_feeds=tuple(_as_str(f, "") for f in feeds),
+        max_portfolio_weight=_parse_float_field(raw, "max_portfolio_weight", 0.25),
+        max_single_stock_weight=_parse_float_field(raw, "max_single_stock_weight", 0.06),
+        max_industry_weight=_parse_float_field(raw, "max_industry_weight", 0.20),
+        signal_origin=_as_str(raw.get("signal_origin"), "factor"),
         factor_deps=_parse_factor_deps(raw.get("factor_deps")),
         presets=_parse_presets(raw),
-        family_id=str(raw.get("family_id", "")),
-        version=str(raw.get("version", "1.0.0")),
-        description=str(raw.get("description", "")),
-        benchmark=str(raw.get("benchmark", "") or ""),
+        family_id=_as_str(raw.get("family_id"), ""),
+        version=_as_str(raw.get("version"), "1.0.0"),
+        description=_as_str(raw.get("description"), ""),
+        benchmark=_as_str(raw.get("benchmark"), ""),
         signal_semantics=signal_semantics,
         raw=raw,
     )
+
+
+def _normalize_weights_date_col(series: pd.Series) -> pd.Series:
+    if pd.api.types.is_datetime64_any_dtype(series):
+        dt_s = pd.to_datetime(series, errors="coerce")
+        if isinstance(dt_s.dtype, pd.DatetimeTZDtype):
+            return dt_s.dt.tz_convert("UTC").dt.tz_localize(None)
+        return dt_s
+    return pd.to_datetime(series, errors="coerce", format="mixed", utc=True).dt.tz_localize(None)
 
 
 def validate_target_weights_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
@@ -265,13 +372,23 @@ def validate_target_weights_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, list[
         return pd.DataFrame(columns=list(REQUIRED_WEIGHT_COLUMNS)), [
             f"builder must return pandas.DataFrame, got {type(df)!r}"
         ]
+    if df.columns.duplicated().any():
+        dups = df.columns[df.columns.duplicated()].tolist()
+        return df, [f"target weights frame contains duplicate columns: {dups}"]
     missing = [c for c in REQUIRED_WEIGHT_COLUMNS if c not in df.columns]
     if missing:
         errs.append(f"target weights frame missing required columns: {missing}")
         return df, errs
     out = df.copy()
-    out["date"] = pd.to_datetime(out["date"])
-    out["symbol"] = out["symbol"].astype(str)
+    raw_sym = out["symbol"]
+    if raw_sym.isna().any() or (raw_sym.astype(str).str.strip() == "").any():
+        errs.append("target weights contain missing/empty symbol values")
+    out["date"] = _normalize_weights_date_col(out["date"])
+    if out["date"].isna().any():
+        errs.append("target weights contain NaT/invalid date values")
+    out["symbol"] = raw_sym.astype(str).str.strip()
+    if pd.api.types.is_bool_dtype(out["weight"]) or out["weight"].map(lambda x: isinstance(x, bool)).any():
+        errs.append("target weights contain boolean values (expected float)")
     out["weight"] = pd.to_numeric(out["weight"], errors="coerce")
     if out["weight"].isna().any():
         errs.append("target weights contain NaN/non-numeric values")
@@ -283,7 +400,12 @@ def validate_target_weights_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, list[
         errs.append("target weights are silently empty or all zero")
     if out.duplicated(subset=["date", "symbol"]).any():
         errs.append("target weights contain duplicate (date, symbol) rows")
-    if not out.empty and not out["weight"].isna().any():
+    if (
+        not out.empty
+        and not out["weight"].isna().any()
+        and not out["date"].isna().any()
+        and not pd.api.types.is_bool_dtype(out["weight"])
+    ):
         daily_gross = out.groupby("date")["weight"].sum()
         if (daily_gross > 1.0 + 1e-6).any():
             errs.append(f"daily gross target weight exceeds 1.0 (max={float(daily_gross.max()):.4f})")
@@ -295,9 +417,9 @@ def compute_weights_sha256(df: pd.DataFrame) -> str:
     if df.empty:
         return hashlib.sha256(b"EMPTY").hexdigest()
     norm = df.loc[:, ["date", "symbol", "weight"]].copy()
-    norm["date"] = pd.to_datetime(norm["date"]).dt.strftime("%Y-%m-%d")
-    norm["symbol"] = norm["symbol"].astype(str)
-    norm["weight"] = norm["weight"].astype(float).round(8)
+    norm["date"] = _normalize_weights_date_col(norm["date"]).dt.strftime("%Y-%m-%d")
+    norm["symbol"] = norm["symbol"].astype(str).str.strip()
+    norm["weight"] = norm["weight"].astype(float).round(8) + 0.0
     norm = norm.sort_values(["date", "symbol"]).reset_index(drop=True)
     h = hashlib.sha256()
     for row in norm.itertuples(index=False, name=None):

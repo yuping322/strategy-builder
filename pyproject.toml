@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "strategy-builder"
-version = "2.3.0"
+version = "2.3.1"
 description = "Industrial-grade L2a Strategy Construction Layer bridging quant-data-platform (qdata v3.6/v3.7), factor-evaluation (factor_manifest/1.0 & 1.1), strategy-evaluation (v0.3.3), and SAA-compliant handover."
 readme = "README.md"
 requires-python = ">=3.11"
