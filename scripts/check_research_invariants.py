@@ -154,6 +154,22 @@ def run_causal_smoke_invariants(root: Path = ROOT) -> list[str]:
                         f"{obj_dir.name}[{preset.name}]: CAUSALITY LEAKAGE detected at cutoff={cutoff}"
                     )
                     break
+                w_asof, errs_asof = validate_target_weights_frame(
+                    build_fn(
+                        StrategyContext(
+                            market_data=panel.copy(),
+                            as_of=cutoff,
+                            preset_params=dict(preset.params),
+                            card=card,
+                            seed=0,
+                        )
+                    )
+                )
+                if errs_asof or compute_weights_sha256(w_asof) != compute_weights_sha256(ref_slice):
+                    errors.append(
+                        f"{obj_dir.name}[{preset.name}]: ctx.as_of PIT LEAKAGE detected at cutoff={cutoff}"
+                    )
+                    break
 
     return errors
 

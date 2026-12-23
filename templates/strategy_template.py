@@ -27,8 +27,55 @@ def build_weights(ctx: Any) -> pd.DataFrame:
         for c in ("date", "symbol", "close", "hfq_close", "adv20", "is_suspended")
         if c in ctx.market_data.columns
     ]
-    md = ctx.market_data[keep_cols].copy()
-    md["date"] = pd.to_datetime(md["date"])
+    src_md = ctx.market_data.loc[:, ~ctx.market_data.columns.duplicated(keep="last")]
+    md = src_md[keep_cols].copy()
+    if pd.api.types.is_datetime64_any_dtype(md["date"]):
+        dt_s = pd.to_datetime(md["date"], errors="coerce")
+        if isinstance(dt_s.dtype, pd.DatetimeTZDtype):
+            dt_s = dt_s.dt.tz_localize(None)
+        md["date"] = dt_s
+    else:
+        s_dt = (
+            md["date"]
+            .astype("string")
+            .str.strip()
+            .str.replace(r"^(\d{8})\.0$", r"\1", regex=True)
+            .str.replace(r"(?:[Zz]|[+-]\d{2}:?\d{2})$", "", regex=True)
+        )
+        is_ymd8 = s_dt.str.fullmatch(r"\d{8}").fillna(False)
+        if bool(is_ymd8.any()):
+            out_dt = pd.Series(pd.NaT, index=md.index, dtype="datetime64[ns]")
+            out_dt.loc[is_ymd8] = pd.to_datetime(s_dt.loc[is_ymd8], format="%Y%m%d", errors="coerce")
+            if bool((~is_ymd8).any()):
+                out_dt.loc[~is_ymd8] = pd.to_datetime(
+                    s_dt.loc[~is_ymd8], errors="coerce", format="mixed"
+                )
+            md["date"] = out_dt
+        else:
+            md["date"] = pd.to_datetime(s_dt, errors="coerce", format="mixed")
+    md = md[md["date"].notna()]
+    md["date"] = md["date"].dt.normalize()
+    raw_as_of = getattr(ctx, "as_of", None)
+    if raw_as_of is not None and not pd.isna(raw_as_of):
+        if isinstance(raw_as_of, int) and not isinstance(raw_as_of, bool) and len(str(raw_as_of)) == 8:
+            as_of_ts = pd.to_datetime(str(raw_as_of), format="%Y%m%d", errors="coerce")
+        elif isinstance(raw_as_of, str) and raw_as_of.strip().isdigit() and len(raw_as_of.strip()) == 8:
+            as_of_ts = pd.to_datetime(raw_as_of.strip(), format="%Y%m%d", errors="coerce")
+        else:
+            as_of_ts = pd.to_datetime(raw_as_of, errors="coerce")
+        if not pd.isna(as_of_ts):
+            if as_of_ts.tzinfo is not None:
+                as_of_ts = as_of_ts.tz_localize(None)
+            md = md[md["date"] <= as_of_ts.normalize()]
+    if md.empty:
+        return pd.DataFrame(columns=["date", "symbol", "weight"])
+    for _ncol in ("close", "hfq_close", "adv20"):
+        if _ncol in md.columns:
+            if not pd.api.types.is_numeric_dtype(md[_ncol]):
+                md[_ncol] = pd.to_numeric(md[_ncol], errors="coerce")
+            md[_ncol] = md[_ncol].astype(float).replace([float("inf"), float("-inf")], float("nan"))
+            if _ncol in ("close", "hfq_close"):
+                md[_ncol] = md[_ncol].where(md[_ncol] > 0.0)
     md = md.sort_values(["symbol", "date"]).drop_duplicates(subset=["symbol", "date"], keep="last")
 
     lookback = max(1, int(ctx.preset_params.get("lookback", 40)))

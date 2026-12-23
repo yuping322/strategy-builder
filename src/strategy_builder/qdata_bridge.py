@@ -76,11 +76,31 @@ def _resolve_table_dir(qdata_root: Path, table_name: str) -> Path:
     )
 
 
-def _to_naive_timestamp(val: str | pd.Timestamp) -> pd.Timestamp:
-    ts = pd.Timestamp(val)
+_TZ_SUFFIX_RE = re.compile(r"(?:[Zz]|[+-]\d{2}:?\d{2})$")
+
+
+def _to_naive_timestamp(val: str | int | pd.Timestamp) -> pd.Timestamp:
+    if isinstance(val, bool):
+        raise ValueError(f"Invalid timestamp value: {val!r}")
+    if isinstance(val, (int, np.integer)):
+        s_int = str(int(val))
+        if len(s_int) == 8:
+            ts = pd.to_datetime(s_int, format="%Y%m%d", errors="coerce")
+        else:
+            ts = pd.Timestamp(val)
+    elif isinstance(val, str):
+        s_val = val.strip()
+        if re.fullmatch(r"\d{8}", s_val):
+            ts = pd.to_datetime(s_val, format="%Y%m%d", errors="coerce")
+        else:
+            ts = pd.Timestamp(_TZ_SUFFIX_RE.sub("", s_val))
+    else:
+        ts = pd.Timestamp(val)
+    if pd.isna(ts):
+        raise ValueError(f"Invalid/NaT timestamp value: {val!r}")
     if ts.tzinfo is not None:
-        ts = ts.tz_convert("UTC").tz_localize(None)
-    return ts
+        ts = ts.tz_localize(None)
+    return ts.normalize()
 
 
 def _coerce_bool_series(series: pd.Series) -> pd.Series:
@@ -96,21 +116,26 @@ def _coerce_bool_series(series: pd.Series) -> pd.Series:
 
 def _normalize_date_col(series: pd.Series) -> pd.Series:
     if pd.api.types.is_datetime64_any_dtype(series):
-        dt_s = pd.to_datetime(series)
+        dt_s = pd.to_datetime(series, errors="coerce")
         if isinstance(dt_s.dtype, pd.DatetimeTZDtype):
-            return dt_s.dt.tz_convert("UTC").dt.tz_localize(None)
-        return dt_s
-    s_str = series.astype("string").str.strip().str.replace(r"^(\d{8})\.0$", r"\1", regex=True)
+            dt_s = dt_s.dt.tz_localize(None)
+        return dt_s.dt.normalize()
+    s_str = (
+        series.astype("string")
+        .str.strip()
+        .str.replace(r"^(\d{8})\.0$", r"\1", regex=True)
+        .str.replace(r"(?:[Zz]|[+-]\d{2}:?\d{2})$", "", regex=True)
+    )
     is_ymd8 = s_str.str.fullmatch(r"\d{8}").fillna(False)
     if bool(is_ymd8.any()):
         out = pd.Series(pd.NaT, index=series.index, dtype="datetime64[ns]")
         out.loc[is_ymd8] = pd.to_datetime(s_str.loc[is_ymd8], format="%Y%m%d", errors="coerce")
         if bool((~is_ymd8).any()):
             out.loc[~is_ymd8] = pd.to_datetime(
-                s_str.loc[~is_ymd8], errors="coerce", format="mixed", utc=True
-            ).dt.tz_localize(None)
-        return out
-    return pd.to_datetime(s_str, errors="coerce", format="mixed", utc=True).dt.tz_localize(None)
+                s_str.loc[~is_ymd8], errors="coerce", format="mixed"
+            )
+        return out.dt.normalize()
+    return pd.to_datetime(s_str, errors="coerce", format="mixed").dt.normalize()
 
 
 def _partition_date_bounds(stem: str) -> tuple[pd.Timestamp, pd.Timestamp] | None:

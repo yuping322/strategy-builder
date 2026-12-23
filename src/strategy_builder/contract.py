@@ -63,12 +63,17 @@ class PresetSpec:
             errs.append("preset missing non-empty name")
         elif not is_safe_identifier(self.name):
             errs.append(f"preset name {self.name!r} contains unsafe path characters")
-        if self.tranche_divisor is not None and (
-            isinstance(self.tranche_divisor, bool) or int(self.tranche_divisor) < 1
-        ):
-            errs.append(
-                f"preset[{self.name}] invalid tranche_divisor={self.tranche_divisor!r}; must be integer >= 1"
+        if self.tranche_divisor is not None:
+            td = self.tranche_divisor
+            td_valid = (
+                isinstance(td, int)
+                and not isinstance(td, bool)
+                and td >= 1
             )
+            if not td_valid:
+                errs.append(
+                    f"preset[{self.name}] invalid tranche_divisor={td!r}; must be integer >= 1"
+                )
         elif rebalance_type == "periodic" and self.tranche_divisor is None:
             errs.append(
                 f"preset[{self.name}] periodic strategy requires tranche_divisor >= 1"
@@ -135,12 +140,18 @@ class StrategyCard:
             )
         if not self.required_data_feeds or any(not str(f).strip() for f in self.required_data_feeds):
             errs.append("required_data_feeds must declare at least one non-empty feed")
-        if not (0.0 < self.max_portfolio_weight <= 1.0):
-            errs.append("max_portfolio_weight must be in (0, 1]")
-        if not (0.0 < self.max_single_stock_weight <= 1.0):
-            errs.append("max_single_stock_weight must be in (0, 1]")
-        if not (0.0 < self.max_industry_weight <= 1.0):
-            errs.append("max_industry_weight must be in (0, 1]")
+        for _wname, _wval in (
+            ("max_portfolio_weight", self.max_portfolio_weight),
+            ("max_single_stock_weight", self.max_single_stock_weight),
+            ("max_industry_weight", self.max_industry_weight),
+        ):
+            if (
+                isinstance(_wval, bool)
+                or not isinstance(_wval, (int, float))
+                or not math.isfinite(float(_wval))
+                or not (0.0 < float(_wval) <= 1.0)
+            ):
+                errs.append(f"{_wname} must be in (0, 1]")
         if self.signal_origin not in ALLOWED_SIGNAL_ORIGINS:
             errs.append(
                 f"invalid signal_origin={self.signal_origin!r}; "
@@ -362,23 +373,24 @@ def _normalize_weights_date_col(series: pd.Series) -> pd.Series:
     if pd.api.types.is_datetime64_any_dtype(series):
         dt_s = pd.to_datetime(series, errors="coerce")
         if isinstance(dt_s.dtype, pd.DatetimeTZDtype):
-            dt_s = dt_s.dt.tz_convert("UTC").dt.tz_localize(None)
+            dt_s = dt_s.dt.tz_localize(None)
         return dt_s.dt.normalize()
-    s_str = series.astype("string").str.strip().str.replace(r"^(\d{8})\.0$", r"\1", regex=True)
+    s_str = (
+        series.astype("string")
+        .str.strip()
+        .str.replace(r"^(\d{8})\.0$", r"\1", regex=True)
+        .str.replace(r"(?:[Zz]|[+-]\d{2}:?\d{2})$", "", regex=True)
+    )
     is_ymd8 = s_str.str.fullmatch(r"\d{8}").fillna(False)
     if bool(is_ymd8.any()):
         out = pd.Series(pd.NaT, index=series.index, dtype="datetime64[ns]")
         out.loc[is_ymd8] = pd.to_datetime(s_str.loc[is_ymd8], format="%Y%m%d", errors="coerce")
         if bool((~is_ymd8).any()):
             out.loc[~is_ymd8] = pd.to_datetime(
-                s_str.loc[~is_ymd8], errors="coerce", format="mixed", utc=True
-            ).dt.tz_localize(None)
+                s_str.loc[~is_ymd8], errors="coerce", format="mixed"
+            )
         return out.dt.normalize()
-    return (
-        pd.to_datetime(s_str, errors="coerce", format="mixed", utc=True)
-        .dt.tz_localize(None)
-        .dt.normalize()
-    )
+    return pd.to_datetime(s_str, errors="coerce", format="mixed").dt.normalize()
 
 
 def validate_target_weights_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:

@@ -29,6 +29,8 @@ def _load_callable(spec: str) -> Any:
     if ":" not in spec:
         raise ValueError(f"Expected 'module.path:callable', got {spec!r}")
     mod_name, attr_name = spec.split(":", 1)
+    if not mod_name or not attr_name:
+        raise ValueError(f"Expected 'module.path:callable', got {spec!r}")
     obj: Any = importlib.import_module(mod_name)
     for part in attr_name.split("."):
         obj = getattr(obj, part)
@@ -228,7 +230,7 @@ def main(argv: list[str] | None = None) -> int:
                 preset_name=preset.name,
                 output_dir=Path(args.output_dir),
             )
-        except (QDataLakeError, ValueError, KeyError, TypeError, ImportError, OSError) as exc:
+        except (QDataLakeError, ValueError, KeyError, TypeError, AttributeError, ImportError, OSError) as exc:
             print(json.dumps({"built": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
             return 2
         print(

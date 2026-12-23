@@ -1764,3 +1764,244 @@ def test_round19_strategy_is_suspended_string_and_object_no_warning() -> None:
             )
         assert errs_obj == [] and not w_obj.empty
         assert not [x for x in ws if issubclass(x.category, FutureWarning)]
+
+
+def test_round20_cli_missing_callable_eval_bridge_dir_and_strategy_ymd_str_price(
+    tmp_path: Path,
+) -> None:
+    """Round-20 regressions:
+    1. cli.main(['build', ...]) catches AttributeError on nonexistent entrypoint callable cleanly (rc=2).
+    2. eval_bridge._discover_passport ignores directories matching *passport*.json.
+    3. All 3 strategies + template handle int YYYYMMDD dates and string-numeric prices without 1970 corruption or TypeError.
+    """
+    from research.objective_04_quality_shareholder_return.strategy import build_weights as bw04
+    from research.objective_06_etf_trend_defense.strategy import build_weights as bw06
+    from research.objective_11_ah_relative_value.strategy import build_weights as bw11
+    from research.testing.fixtures import make_synthetic_market_panel
+    from strategy_builder.cli import main as cli_main
+    from strategy_builder.contract import StrategyContext, validate_target_weights_frame
+    from strategy_builder.eval_bridge import _discover_passport, _snapshot_passports
+    from templates.strategy_template import build_weights as bw_tpl
+
+    # 1. CLI build with nonexistent callable returns 2 cleanly
+    qd = tmp_path / "qd20" / "market_data" / "daily" / "stock_daily"
+    qd.mkdir(parents=True)
+    pd.DataFrame({"date": ["2025-01-02"], "symbol": ["000001.SZ"], "close": [10.0], "amount": [1e7]}).to_parquet(
+        qd / "2025_01.parquet", index=False
+    )
+    rc = cli_main(
+        [
+            "build",
+            "--entrypoint",
+            "research.objective_04_quality_shareholder_return.strategy:nonexistent_fn",
+            "--card",
+            "research/objective_04_quality_shareholder_return/card.yaml",
+            "--qdata-root",
+            str(tmp_path / "qd20"),
+            "--output-dir",
+            str(tmp_path / "out20"),
+        ]
+    )
+    assert rc == 2
+
+    # 2. eval_bridge ignores directory matching *passport*.json
+    ev_dir = tmp_path / "ev20"
+    (ev_dir / "fake_passport.json").mkdir(parents=True)
+    assert _snapshot_passports(ev_dir) == {}
+    assert _discover_passport(ev_dir) == (None, None, ())
+
+    # 3. Strategies handle int YYYYMMDD dates + string-numeric close/adv20
+    panel = make_synthetic_market_panel(n_days=70, n_symbols=12, seed=7)
+    raw_panel = panel.copy()
+    raw_panel["date"] = pd.to_datetime(raw_panel["date"]).dt.strftime("%Y%m%d").astype(int)
+    raw_panel["close"] = raw_panel["close"].astype(str)
+    raw_panel["adv20"] = raw_panel["adv20"].astype(str)
+    for fn, params in [
+        (bw04, {"lookback": 20, "top_k": 4, "rebal_every": 10, "min_adv20": 0.0}),
+        (bw06, {"ma_window": 15, "vol_window": 10, "top_k": 4, "rebal_every": 10}),
+        (bw11, {"short_window": 5, "long_window": 20, "top_k": 4, "rebal_every": 10, "min_adv20": 0.0}),
+        (bw_tpl, {"lookback": 20, "top_k": 4, "rebal_every": 10, "min_adv20": 0.0}),
+    ]:
+        w, errs = validate_target_weights_frame(
+            fn(StrategyContext(market_data=raw_panel, as_of=None, preset_params=params, card=None))
+        )
+        assert errs == [] and not w.empty
+        assert int(w["date"].dt.year.min()) == 2024
+
+
+def test_round21_qdata_midnight_join_and_strategy_as_of_pit_enforcement(
+    tmp_path: Path,
+) -> None:
+    """Round-21 regressions:
+    1. qdata_bridge normalizes intraday 15:00:00 daily timestamps to midnight so end_date/as_of
+       does not drop the trading day and adj_factor joins cleanly.
+    2. All 3 strategies + strategy_template strictly enforce ctx.as_of even when given an un-sliced panel.
+    """
+    from research.objective_04_quality_shareholder_return.strategy import build_weights as bw04
+    from research.objective_06_etf_trend_defense.strategy import build_weights as bw06
+    from research.objective_11_ah_relative_value.strategy import build_weights as bw11
+    from research.testing.fixtures import make_synthetic_market_panel
+    from strategy_builder.contract import (
+        StrategyContext,
+        compute_weights_sha256,
+        validate_target_weights_frame,
+    )
+    from strategy_builder.qdata_bridge import load_qdata_market_panel
+    from templates.strategy_template import build_weights as bw_tpl
+
+    # 1. qdata_bridge intraday 15:00:00 daily table preserves end_date & joins adj_factor
+    base = tmp_path / "qd21" / "market_data" / "daily"
+    (base / "stock_daily").mkdir(parents=True)
+    (base / "adj_factor").mkdir(parents=True)
+    pd.DataFrame(
+        {
+            "date": ["2025-01-02 15:00:00", "2025-01-03 15:00:00"],
+            "symbol": ["000001.SZ", "000001.SZ"],
+            "close": [10.0, 11.0],
+            "amount": [1e7, 1e7],
+        }
+    ).to_parquet(base / "stock_daily" / "2025_01.parquet", index=False)
+    pd.DataFrame(
+        {
+            "date": ["2025-01-02", "2025-01-03"],
+            "symbol": ["000001.SZ", "000001.SZ"],
+            "adj_factor": [2.0, 2.0],
+        }
+    ).to_parquet(base / "adj_factor" / "2025_01.parquet", index=False)
+
+    pnl = load_qdata_market_panel(
+        tmp_path / "qd21",
+        table_name="stock_daily",
+        end_date="2025-01-02",
+        apply_adj_factor=True,
+    )
+    assert len(pnl) == 1
+    assert float(pnl["adj_factor"].iloc[0]) == 2.0
+    assert float(pnl["hfq_close"].iloc[0]) == 20.0
+
+    # 2. All 3 strategies + template enforce ctx.as_of strictly on un-sliced panel
+    panel = make_synthetic_market_panel(n_days=90, n_symbols=12, seed=7)
+    cutoff = sorted(panel["date"].unique())[60]
+    trunc = panel[panel["date"] <= cutoff].copy()
+    for fn, params in [
+        (bw04, {"lookback": 20, "top_k": 4, "rebal_every": 10, "min_adv20": 0.0}),
+        (bw06, {"ma_window": 15, "vol_window": 10, "top_k": 4, "rebal_every": 10}),
+        (bw11, {"short_window": 5, "long_window": 20, "top_k": 4, "rebal_every": 10, "min_adv20": 0.0}),
+        (bw_tpl, {"lookback": 20, "top_k": 4, "rebal_every": 10, "min_adv20": 0.0}),
+    ]:
+        w_asof, errs1 = validate_target_weights_frame(
+            fn(StrategyContext(market_data=panel.copy(), as_of=cutoff, preset_params=params, card=None))
+        )
+        w_trunc, errs2 = validate_target_weights_frame(
+            fn(StrategyContext(market_data=trunc.copy(), as_of=cutoff, preset_params=params, card=None))
+        )
+        assert errs1 == [] and errs2 == []
+        assert (w_asof["date"] <= cutoff).all()
+        assert compute_weights_sha256(w_asof) == compute_weights_sha256(w_trunc)
+
+
+def test_round22_asia_shanghai_tz_preservation_nat_as_of_dup_cols_price_scrub_and_card_validate(
+    tmp_path: Path,
+) -> None:
+    """Round-22 regressions:
+    1. Asia/Shanghai (+08:00) midnight timestamps preserve local calendar date across qdata_bridge,
+       contract, and strategies instead of shifting backward by 1 trading day via UTC conversion.
+    2. _to_naive_timestamp handles YYYYMMDD int cleanly and rejects NaT/bool; strategies handle
+       ctx.as_of=pd.NaT and YYYYMMDD int/str cleanly without AttributeError.
+    3. Duplicate columns in ctx.market_data never crash strategies.
+    4. Non-positive (<= 0) and +/-inf prices are scrubbed to NaN before signal scoring in all strategies.
+    5. Direct StrategyCard.validate() & PresetSpec.validate() reject bool weight caps and non-int tranche_divisor.
+    """
+    import numpy as np
+
+    from research.objective_04_quality_shareholder_return.strategy import build_weights as bw04
+    from research.objective_06_etf_trend_defense.strategy import build_weights as bw06
+    from research.objective_11_ah_relative_value.strategy import build_weights as bw11
+    from strategy_builder.contract import (
+        PresetSpec,
+        StrategyCard,
+        StrategyContext,
+        _normalize_weights_date_col,
+        validate_target_weights_frame,
+    )
+    from strategy_builder.qdata_bridge import (
+        _normalize_date_col,
+        _to_naive_timestamp,
+        load_qdata_market_panel,
+    )
+    from templates.strategy_template import build_weights as bw_tpl
+
+    # 1. Asia/Shanghai (+08:00) midnight date preservation (zero UTC 1-day backward shift)
+    s_tz = pd.Series(pd.date_range("2025-01-02", periods=3, tz="Asia/Shanghai"))
+    expected = [pd.Timestamp("2025-01-02"), pd.Timestamp("2025-01-03"), pd.Timestamp("2025-01-04")]
+    assert _normalize_date_col(s_tz).tolist() == expected
+    assert _normalize_weights_date_col(s_tz).tolist() == expected
+
+    s_iso = pd.Series(["2025-01-02T00:00:00+08:00", "2025-01-03 15:00:00+08:00", "2025-01-04T00:00:00Z"])
+    assert _normalize_date_col(s_iso).tolist() == expected
+    assert _normalize_weights_date_col(s_iso).tolist() == expected
+    assert _to_naive_timestamp(pd.Timestamp("2025-01-02", tz="Asia/Shanghai")) == pd.Timestamp("2025-01-02")
+    assert _to_naive_timestamp("2025-01-02T00:00:00+08:00") == pd.Timestamp("2025-01-02")
+
+    qroot = tmp_path / "qd22" / "market_data" / "daily" / "stock_daily"
+    qroot.mkdir(parents=True)
+    pd.DataFrame(
+        {
+            "date": pd.date_range("2025-01-02", periods=3, tz="Asia/Shanghai"),
+            "symbol": ["000001.SZ"] * 3,
+            "close": [10.0, 11.0, 12.0],
+            "amount": [1e7] * 3,
+        }
+    ).to_parquet(qroot / "2025_01.parquet", index=False)
+    pnl = load_qdata_market_panel(
+        tmp_path / "qd22", start_date="2025-01-02", end_date="2025-01-04", apply_adj_factor=False
+    )
+    assert pnl["date"].tolist() == expected
+
+    # 2. _to_naive_timestamp YYYYMMDD int & NaT/bool guards
+    assert _to_naive_timestamp(20250102) == pd.Timestamp("2025-01-02")
+    with pytest.raises(ValueError):
+        _to_naive_timestamp(pd.NaT)
+    with pytest.raises(ValueError):
+        _to_naive_timestamp(True)  # type: ignore[arg-type]
+
+    # 3 & 4. Duplicate columns, ctx.as_of=NaT, and non-positive/inf close scrub across all 4 strategies
+    base_df = pd.DataFrame(
+        {
+            "date": list(pd.date_range("2025-01-02", periods=60)) * 2,
+            "symbol": ["000001.SZ"] * 60 + ["000002.SZ"] * 60,
+            "close": list(np.linspace(10.0, 20.0, 60)) + [0.0] * 59 + [-5.0],
+            "adv20": [1e8] * 120,
+        }
+    )
+    dup_df = pd.concat([base_df, base_df[["close"]]], axis=1)
+    for fn, params in [
+        (bw04, {"lookback": 10, "top_k": 4, "rebal_every": 10, "min_adv20": 0.0}),
+        (bw06, {"ma_window": 10, "vol_window": 10, "top_k": 4, "rebal_every": 10}),
+        (bw11, {"short_window": 5, "long_window": 10, "top_k": 4, "rebal_every": 10, "min_adv20": 0.0}),
+        (bw_tpl, {"lookback": 10, "top_k": 4, "rebal_every": 10, "min_adv20": 0.0}),
+    ]:
+        w_out, errs = validate_target_weights_frame(
+            fn(StrategyContext(market_data=dup_df, as_of=pd.NaT, preset_params=params, card=None))
+        )
+        assert errs == []
+        assert set(w_out["symbol"].unique()) == {"000001.SZ"}
+
+    # 5. Direct StrategyCard / PresetSpec validate() rejects bool weight caps & non-int tranche_divisor
+    bad_card = StrategyCard(
+        strategy_id="s_r22",
+        track="low_freq",
+        rebalance_type="periodic",
+        execution_timing="t_close_to_t1_vwap",
+        required_data_feeds=("fulla_daily",),
+        max_portfolio_weight=True,  # type: ignore[arg-type]
+        max_single_stock_weight=True,  # type: ignore[arg-type]
+        max_industry_weight=True,  # type: ignore[arg-type]
+        signal_origin="non_factor",
+        presets=(PresetSpec(name="p1", tranche_divisor=1.5),),  # type: ignore[arg-type]
+    )
+    c_errs = bad_card.validate()
+    assert any("max_portfolio_weight" in e for e in c_errs)
+    assert any("max_single_stock_weight" in e for e in c_errs)
+    assert any("max_industry_weight" in e for e in c_errs)
+    assert any("tranche_divisor" in e for e in c_errs)

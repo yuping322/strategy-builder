@@ -84,7 +84,7 @@ def build_strategy_eval_command(
 def _snapshot_passports(output_dir: Path) -> dict[Path, int]:
     if not output_dir.is_dir():
         return {}
-    return {p.resolve(): p.stat().st_mtime_ns for p in output_dir.glob("*passport*.json")}
+    return {p.resolve(): p.stat().st_mtime_ns for p in output_dir.glob("*passport*.json") if p.is_file()}
 
 
 def _discover_passport(
@@ -95,7 +95,7 @@ def _discover_passport(
     if not output_dir.is_dir():
         return None, None, ()
     all_candidates = sorted(
-        output_dir.glob("*passport*.json"),
+        (p for p in output_dir.glob("*passport*.json") if p.is_file()),
         key=lambda p: p.stat().st_mtime_ns,
         reverse=True,
     )
