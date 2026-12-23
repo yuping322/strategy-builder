@@ -53,7 +53,21 @@ def build_weights(ctx: Any) -> pd.DataFrame:
     if "adv20" in md.columns:
         md = md[md["adv20"].fillna(0.0) >= min_adv20]
     if "is_suspended" in md.columns:
-        md = md[~md["is_suspended"].fillna(False).astype(bool)]
+        s_susp = md["is_suspended"]
+        if pd.api.types.is_bool_dtype(s_susp):
+            susp_mask = s_susp.fillna(False).to_numpy(dtype=bool)
+        elif pd.api.types.is_numeric_dtype(s_susp):
+            susp_mask = s_susp.fillna(0).astype(float).ne(0.0).to_numpy(dtype=bool)
+        else:
+            susp_mask = (
+                s_susp.astype("string")
+                .str.strip()
+                .str.lower()
+                .isin({"true", "1", "1.0", "yes", "y", "t"})
+                .fillna(False)
+                .to_numpy(dtype=bool)
+            )
+        md = md[~susp_mask]
     rows: list[dict[str, object]] = []
     last_slot_weights: dict[str, float] = {}
     tranche_slots: list[dict[str, float]] = []

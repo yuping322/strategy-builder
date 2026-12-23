@@ -33,7 +33,21 @@ def build_weights(ctx: Any) -> pd.DataFrame:
 
     dates = sorted(md["date"].unique())
     if "is_suspended" in md.columns:
-        md = md[~md["is_suspended"].fillna(False).astype(bool)]
+        s_susp = md["is_suspended"]
+        if pd.api.types.is_bool_dtype(s_susp):
+            susp_mask = s_susp.fillna(False).to_numpy(dtype=bool)
+        elif pd.api.types.is_numeric_dtype(s_susp):
+            susp_mask = s_susp.fillna(0).astype(float).ne(0.0).to_numpy(dtype=bool)
+        else:
+            susp_mask = (
+                s_susp.astype("string")
+                .str.strip()
+                .str.lower()
+                .isin({"true", "1", "1.0", "yes", "y", "t"})
+                .fillna(False)
+                .to_numpy(dtype=bool)
+            )
+        md = md[~susp_mask]
     warmup = max(ma_window, vol_window)
     rows: list[dict[str, object]] = []
     last_weights: dict[str, float] = {}

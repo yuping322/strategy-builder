@@ -1721,3 +1721,46 @@ def test_round18_nonpositive_adj_prefix_symbol_neg_eps_bool_primitives_and_facto
     )
     assert len(res_fb.frame) == 1
     assert float(res_fb.frame["f1__oriented"].iloc[0]) == 2.0
+
+
+def test_round19_strategy_is_suspended_string_and_object_no_warning() -> None:
+    """Round-19 regressions:
+    All 3 strategies + strategy_template handle string 'false'/'0' and object None/False
+    is_suspended columns cleanly without dropping the universe or emitting Pandas FutureWarning.
+    """
+    import warnings
+
+    from research.objective_04_quality_shareholder_return.strategy import build_weights as bw04
+    from research.objective_06_etf_trend_defense.strategy import build_weights as bw06
+    from research.objective_11_ah_relative_value.strategy import build_weights as bw11
+    from research.testing.fixtures import make_synthetic_market_panel
+    from strategy_builder.contract import StrategyContext, validate_target_weights_frame
+    from templates.strategy_template import build_weights as bw_tpl
+
+    panel = make_synthetic_market_panel(n_days=70, n_symbols=12, seed=7)
+    str_panel = panel.copy()
+    str_panel["is_suspended"] = "false"
+    obj_panel = panel.copy()
+    obj_panel["is_suspended"] = pd.Series(
+        [None if i % 5 == 0 else False for i in range(len(obj_panel))], dtype=object
+    )
+
+    cases = [
+        (bw04, {"lookback": 20, "top_k": 4, "rebal_every": 10, "min_adv20": 0.0}),
+        (bw06, {"ma_window": 15, "vol_window": 10, "top_k": 4, "rebal_every": 10}),
+        (bw11, {"short_window": 5, "long_window": 20, "top_k": 4, "rebal_every": 10, "min_adv20": 0.0}),
+        (bw_tpl, {"lookback": 20, "top_k": 4, "rebal_every": 10, "min_adv20": 0.0}),
+    ]
+    for fn, params in cases:
+        w_str, errs_str = validate_target_weights_frame(
+            fn(StrategyContext(market_data=str_panel, as_of=None, preset_params=params, card=None))
+        )
+        assert errs_str == [] and not w_str.empty
+
+        with warnings.catch_warnings(record=True) as ws:
+            warnings.simplefilter("always")
+            w_obj, errs_obj = validate_target_weights_frame(
+                fn(StrategyContext(market_data=obj_panel, as_of=None, preset_params=params, card=None))
+            )
+        assert errs_obj == [] and not w_obj.empty
+        assert not [x for x in ws if issubclass(x.category, FutureWarning)]
