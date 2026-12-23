@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 import numpy as np
@@ -74,19 +75,30 @@ def build_weights(ctx: Any) -> pd.DataFrame:
                 md[_ncol] = md[_ncol].where(md[_ncol] > 0.0)
     md = md.sort_values(["symbol", "date"]).drop_duplicates(subset=["symbol", "date"], keep="last")
 
-    lookback = max(1, int(ctx.preset_params.get("lookback", 40)))
-    top_k = max(1, int(ctx.preset_params.get("top_k", 20)))
-    rebal_every = max(1, int(ctx.preset_params.get("rebal_every", 30)))
-    min_adv20 = float(ctx.preset_params.get("min_adv20", 30_000_000.0))
-    max_vol_pct = min(1.0, max(0.0, float(ctx.preset_params.get("max_vol_pct", 0.80))))
-    rank_buffer = int(ctx.preset_params.get("rank_buffer", max(top_k * 10, 200)))
-    max_replace = max(0, int(ctx.preset_params.get("max_replace", max(1, top_k // 4))))
+    params = getattr(ctx, "preset_params", None) or {}
+    def _safe_int(key: str, default: int, floor: int) -> int:
+        val = params.get(key)
+        if val is None or isinstance(val, bool):
+            return max(floor, default)
+        try:
+            f = float(val)
+        except (TypeError, ValueError):
+            return max(floor, default)
+        return max(floor, int(f)) if math.isfinite(f) else max(floor, default)
+    lookback = _safe_int("lookback", 40, 1)
+    top_k = _safe_int("top_k", 20, 1)
+    rebal_every = _safe_int("rebal_every", 30, 1)
+    raw_adv = float(30_000_000.0 if params.get("min_adv20") is None else params["min_adv20"])
+    min_adv20 = raw_adv if math.isfinite(raw_adv) and raw_adv >= 0.0 else 30_000_000.0
+    raw_mvp = float(0.80 if params.get("max_vol_pct") is None else params["max_vol_pct"])
+    max_vol_pct = min(1.0, max(0.0, raw_mvp)) if math.isfinite(raw_mvp) else 0.80
+    rank_buffer = _safe_int("rank_buffer", max(top_k * 10, 200), 0)
+    max_replace = _safe_int("max_replace", max(1, top_k // 4), 0)
 
     card = getattr(ctx, "card", None)
-    max_ind = float(getattr(card, "max_industry_weight", 0.20)) if card is not None else 0.20
-    tranche_divisor = int(ctx.preset_params.get("tranche_divisor", 1))
-    if tranche_divisor < 1:
-        tranche_divisor = 1
+    raw_mi = float(getattr(card, "max_industry_weight", 0.20)) if card is not None else 0.20
+    max_ind = raw_mi if math.isfinite(raw_mi) and raw_mi > 0.0 else 0.20
+    tranche_divisor = _safe_int("tranche_divisor", 1, 1)
 
     price_col = (
         "hfq_close"

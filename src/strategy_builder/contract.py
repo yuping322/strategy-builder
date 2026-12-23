@@ -199,6 +199,8 @@ class StrategyBuilder(Protocol):
 
 
 def _as_str(val: Any, default: str = "") -> str:
+    if isinstance(val, bool):
+        raise ValueError(f"Expected string value, got boolean {val!r}")
     return default if val is None else str(val)
 
 

@@ -325,8 +325,11 @@ def load_qdata_market_panel(
         return df.reset_index(drop=True)
 
     for num_col in ("open", "high", "low", "close", "vwap", "volume", "amount", "adj_factor"):
-        if num_col in df.columns and not pd.api.types.is_numeric_dtype(df[num_col]):
-            df[num_col] = pd.to_numeric(df[num_col], errors="coerce")
+        if num_col in df.columns:
+            if not pd.api.types.is_numeric_dtype(df[num_col]):
+                df[num_col] = pd.to_numeric(df[num_col], errors="coerce")
+            if pd.api.types.is_float_dtype(df[num_col]):
+                df[num_col] = df[num_col].replace([float("inf"), float("-inf")], float("nan"))
     if "open" not in df.columns and "close" in df.columns:
         df["open"] = df["close"]
     if "vwap" not in df.columns and "close" in df.columns:

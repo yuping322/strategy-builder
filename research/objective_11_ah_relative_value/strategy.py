@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 import pandas as pd
@@ -65,11 +66,22 @@ def build_weights(ctx: Any) -> pd.DataFrame:
                 md[_ncol] = md[_ncol].where(md[_ncol] > 0.0)
     md = md.sort_values(["symbol", "date"]).drop_duplicates(subset=["symbol", "date"], keep="last")
 
-    top_k = max(1, int(ctx.preset_params.get("top_k", 8)))
-    short_w = max(1, int(ctx.preset_params.get("short_window", 5)))
-    long_w = max(2, int(ctx.preset_params.get("long_window", 40)))
-    rebal_every = max(1, int(ctx.preset_params.get("rebal_every", 15)))
-    min_adv20 = float(ctx.preset_params.get("min_adv20", 30_000_000.0))
+    params = getattr(ctx, "preset_params", None) or {}
+    def _safe_int(key: str, default: int, floor: int) -> int:
+        val = params.get(key)
+        if val is None or isinstance(val, bool):
+            return max(floor, default)
+        try:
+            f = float(val)
+        except (TypeError, ValueError):
+            return max(floor, default)
+        return max(floor, int(f)) if math.isfinite(f) else max(floor, default)
+    top_k = _safe_int("top_k", 8, 1)
+    short_w = _safe_int("short_window", 5, 1)
+    long_w = _safe_int("long_window", 40, 2)
+    rebal_every = _safe_int("rebal_every", 15, 1)
+    raw_adv = float(30_000_000.0 if params.get("min_adv20") is None else params["min_adv20"])
+    min_adv20 = raw_adv if math.isfinite(raw_adv) and raw_adv >= 0.0 else 30_000_000.0
 
     grp = md.groupby("symbol", sort=False)["close"]
     md["ma_short"] = grp.transform(lambda s: s.rolling(short_w, min_periods=short_w).mean())

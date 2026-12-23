@@ -2123,3 +2123,151 @@ def test_round23_symbol_whitespace_hfq_nan_fallback_doctor_missing_repo_timeout_
         reviewed_at="2026-12-23T00:00:00Z",
     )
     assert ev["pure_alpha_gate"]["passed"] is False
+
+
+def test_round24_none_nan_preset_params_yaml_bool_strings_qdata_ohlcv_inf_and_inode_passport(
+    tmp_path: Path,
+) -> None:
+    """Round-24 regressions:
+    1. All 3 research strategies + template handle explicit None / NaN preset_params safely without
+       TypeError or NaN weight poisoning.
+    2. contract.load_strategy_card rejects YAML boolean values in string identifier/feed/preset fields.
+    3. qdata_bridge.load_qdata_market_panel scrubs +/-inf across all OHLCV/amount columns.
+    4. eval_bridge._snapshot_passports detects same-tick atomic passport replacement via (mtime, ino, size).
+    """
+    import numpy as np
+
+    from research.objective_04_quality_shareholder_return.strategy import build_weights as bw04
+    from research.objective_06_etf_trend_defense.strategy import build_weights as bw06
+    from research.objective_11_ah_relative_value.strategy import build_weights as bw11
+    from research.testing.fixtures import make_synthetic_market_panel
+    from strategy_builder.contract import (
+        StrategyContext,
+        load_strategy_card,
+        validate_target_weights_frame,
+    )
+    from strategy_builder.eval_bridge import _discover_passport, _snapshot_passports
+    from strategy_builder.qdata_bridge import load_qdata_market_panel
+    from templates.strategy_template import build_weights as bw_tpl
+
+    panel = make_synthetic_market_panel(n_days=70, n_symbols=12, seed=7)
+
+    # 1. Explicit None / NaN preset_params never crash or emit NaN weights
+    for fn, params in [
+        (bw04, {"lookback": None, "top_k": None, "min_adv20": float("nan"), "max_vol_pct": float("nan")}),
+        (bw06, {"ma_window": None, "vol_window": None, "top_k": None, "target_gross": float("nan")}),
+        (bw11, {"short_window": None, "long_window": None, "top_k": None, "min_adv20": float("nan")}),
+        (bw_tpl, {"lookback": None, "top_k": None, "min_adv20": float("nan")}),
+    ]:
+        w_out, errs = validate_target_weights_frame(
+            fn(StrategyContext(market_data=panel, as_of=None, preset_params=params, card=None))
+        )
+        assert errs == [], f"{fn} failed on None/NaN params: {errs}"
+        assert not w_out.empty
+        assert not w_out["weight"].isna().any()
+
+    # 2. YAML boolean values rejected in string fields
+    with pytest.raises(ValueError, match="Expected string value, got boolean"):
+        load_strategy_card(
+            {
+                "strategy_id": True,
+                "signal_origin": "non_factor",
+                "required_data_feeds": ["fulla_daily"],
+                "tranche_divisor": 1,
+            }
+        )
+    with pytest.raises(ValueError, match="Expected string value, got boolean"):
+        load_strategy_card(
+            {
+                "strategy_id": "ok_id",
+                "signal_origin": "non_factor",
+                "required_data_feeds": [True],
+                "tranche_divisor": 1,
+            }
+        )
+
+    # 3. qdata_bridge scrubs +/-inf across open/high/low/close/vwap/volume
+    sd = tmp_path / "qd24" / "market_data" / "daily" / "stock_daily"
+    sd.mkdir(parents=True)
+    pd.DataFrame(
+        {
+            "date": ["2025-01-02", "2025-01-03"],
+            "symbol": ["000001.SZ", "000001.SZ"],
+            "open": [10.0, float("-inf")],
+            "close": [10.0, float("inf")],
+            "volume": [1000.0, float("inf")],
+            "amount": [1e7, 1e7],
+        }
+    ).to_parquet(sd / "2025_01.parquet", index=False)
+    pnl = load_qdata_market_panel(tmp_path / "qd24", apply_adj_factor=True)
+    for col in ("open", "close", "volume", "hfq_close"):
+        assert not np.isinf(pnl[col].fillna(0.0)).any()
+
+    # 4. eval_bridge detects atomic overwrite even when mtime_ns is identical (inode/size changed)
+    pdir = tmp_path / "pp24"
+    pdir.mkdir()
+    pp = pdir / "s_passport.json"
+    pp.write_text(json.dumps({"verdict": "REJECT"}), encoding="utf-8")
+    before = _snapshot_passports(pdir)
+    orig_st = pp.stat()
+    tmp_pp = pdir / "s_passport.json.tmp"
+    tmp_pp.write_text(json.dumps({"verdict": "PASS", "approved_presets": ["p1"]}), encoding="utf-8")
+    tmp_pp.replace(pp)
+    import os
+    os.utime(pp, ns=(orig_st.st_atime_ns, orig_st.st_mtime_ns))
+    found_p, verdict, approved = _discover_passport(pdir, before_snapshot=before)
+    assert found_p == pp and verdict == "PASS" and approved == ("p1",)
+
+
+def test_round25_manifest_bool_and_nan_sha_strategy_nonfinite_int_params_and_template_ast_scan(
+    tmp_path: Path,
+) -> None:
+    """Round-25 regressions:
+    1. manifest_loader rejects boolean values in string metadata/valid_regime fields and rejects NaN in SHA-256.
+    2. All 3 research strategies + template safely fall back on NaN/inf/bool integer preset_params.
+    3. scripts/check_research_invariants.scan_ast_redlines also scans templates/ for forbidden imports.
+    """
+    from research.objective_04_quality_shareholder_return.strategy import build_weights as bw04
+    from research.objective_06_etf_trend_defense.strategy import build_weights as bw06
+    from research.objective_11_ah_relative_value.strategy import build_weights as bw11
+    from research.testing.fixtures import make_synthetic_market_panel
+    from scripts.check_research_invariants import scan_ast_redlines
+    from strategy_builder.contract import StrategyContext, validate_target_weights_frame
+    from strategy_builder.manifest_loader import compute_manifest_sha256, load_factor_manifest
+    from templates.strategy_template import build_weights as bw_tpl
+
+    # 1. manifest_loader bool string rejection & allow_nan=False in compute_manifest_sha256
+    with pytest.raises(ValueError, match="Expected string value, got boolean"):
+        load_factor_manifest(
+            {"schema_version": "factor_manifest/1.1", "factor_evaluation_commit": True, "factors": {}}
+        )
+    with pytest.raises(ValueError, match="Expected string value, got boolean"):
+        load_factor_manifest(
+            {
+                "schema_version": "factor_manifest/1.1",
+                "factors": {"f1": {"route": "MAIN_POOL", "direction": 1, "best_horizon": 20, "valid_regime": True}},
+            }
+        )
+    with pytest.raises(ValueError):
+        compute_manifest_sha256({"schema_version": "factor_manifest/1.1", "x": float("nan")})
+
+    # 2. All 4 strategies tolerate NaN / inf / bool in integer preset_params cleanly
+    panel = make_synthetic_market_panel(n_days=70, n_symbols=12, seed=7)
+    for fn, params in [
+        (bw04, {"top_k": float("nan"), "lookback": float("inf"), "rebal_every": True, "min_adv20": 0.0}),
+        (bw06, {"top_k": float("nan"), "ma_window": float("inf"), "rebal_every": False}),
+        (bw11, {"top_k": float("nan"), "long_window": float("inf"), "rebal_every": True, "min_adv20": 0.0}),
+        (bw_tpl, {"top_k": float("nan"), "lookback": float("inf"), "rebal_every": True, "min_adv20": 0.0}),
+    ]:
+        w_out, errs = validate_target_weights_frame(
+            fn(StrategyContext(market_data=panel, as_of=None, preset_params=params, card=None))
+        )
+        assert errs == [], f"{fn} failed on non-finite/bool int params: {errs}"
+        assert not w_out.empty
+
+    # 3. scan_ast_redlines catches forbidden imports inside templates/
+    tpl_dir = tmp_path / "templates"
+    tpl_dir.mkdir(parents=True)
+    (tpl_dir / "bad_tpl.py").write_text("import short_alpha_admission\n", encoding="utf-8")
+    errs = scan_ast_redlines(tmp_path)
+    assert any("short_alpha_admission" in e for e in errs)

@@ -35,7 +35,7 @@ HARDCODED_PATH_RE = re.compile(r"(/Users/[A-Za-z0-9_.-]+|[A-Za-z]:\\Users\\|/con
 def scan_ast_redlines(root: Path = ROOT) -> list[str]:
     """Scan research/ and src/strategy_builder/ for forbidden imports and hardcoded personal paths."""
     errors: list[str] = []
-    scan_dirs = [root / "research", root / "src" / "strategy_builder"]
+    scan_dirs = [root / "research", root / "src" / "strategy_builder", root / "templates"]
     for base in scan_dirs:
         if not base.exists():
             continue

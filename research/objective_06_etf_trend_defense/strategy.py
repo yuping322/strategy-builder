@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 import numpy as np
@@ -66,11 +67,22 @@ def build_weights(ctx: Any) -> pd.DataFrame:
                 md[_ncol] = md[_ncol].where(md[_ncol] > 0.0)
     md = md.sort_values(["symbol", "date"]).drop_duplicates(subset=["symbol", "date"], keep="last")
 
-    top_k = max(1, int(ctx.preset_params.get("top_k", 6)))
-    ma_window = max(2, int(ctx.preset_params.get("ma_window", 30)))
-    vol_window = max(2, int(ctx.preset_params.get("vol_window", 20)))
-    rebal_every = max(1, int(ctx.preset_params.get("rebal_every", 10)))
-    target_gross = min(max(float(ctx.preset_params.get("target_gross", 0.90)), 0.0), 1.0)
+    params = getattr(ctx, "preset_params", None) or {}
+    def _safe_int(key: str, default: int, floor: int) -> int:
+        val = params.get(key)
+        if val is None or isinstance(val, bool):
+            return max(floor, default)
+        try:
+            f = float(val)
+        except (TypeError, ValueError):
+            return max(floor, default)
+        return max(floor, int(f)) if math.isfinite(f) else max(floor, default)
+    top_k = _safe_int("top_k", 6, 1)
+    ma_window = _safe_int("ma_window", 30, 2)
+    vol_window = _safe_int("vol_window", 20, 2)
+    rebal_every = _safe_int("rebal_every", 10, 1)
+    raw_tg = float(0.90 if params.get("target_gross") is None else params["target_gross"])
+    target_gross = min(max(raw_tg, 0.0), 1.0) if math.isfinite(raw_tg) else 0.90
 
     grp_close = md.groupby("symbol", sort=False)["close"]
     md["ma"] = grp_close.transform(lambda s: s.rolling(ma_window, min_periods=ma_window).mean())

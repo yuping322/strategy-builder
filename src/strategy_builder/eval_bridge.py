@@ -81,16 +81,21 @@ def build_strategy_eval_command(
     return cmd
 
 
-def _snapshot_passports(output_dir: Path) -> dict[Path, int]:
+def _file_sig(p: Path) -> tuple[int, int, int]:
+    st = p.stat()
+    return (st.st_mtime_ns, st.st_ino, st.st_size)
+
+
+def _snapshot_passports(output_dir: Path) -> dict[Path, tuple[int, int, int]]:
     if not output_dir.is_dir():
         return {}
-    return {p.resolve(): p.stat().st_mtime_ns for p in output_dir.glob("*passport*.json") if p.is_file()}
+    return {p.resolve(): _file_sig(p) for p in output_dir.glob("*passport*.json") if p.is_file()}
 
 
 def _discover_passport(
     output_dir: Path,
     *,
-    before_snapshot: dict[Path, int] | None = None,
+    before_snapshot: dict[Path, tuple[int, int, int]] | None = None,
 ) -> tuple[Path | None, str | None, tuple[str, ...]]:
     if not output_dir.is_dir():
         return None, None, ()
@@ -104,7 +109,7 @@ def _discover_passport(
             p
             for p in all_candidates
             if p.resolve() not in before_snapshot
-            or p.stat().st_mtime_ns > before_snapshot[p.resolve()]
+            or _file_sig(p) != before_snapshot[p.resolve()]
         ]
         candidates = fresh
     else:

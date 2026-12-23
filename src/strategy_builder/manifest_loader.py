@@ -24,7 +24,7 @@ ALLOWED_SCHEMA_VERSIONS = ("factor_manifest/1.0", "factor_manifest/1.1")
 def compute_manifest_sha256(raw: dict[str, Any]) -> str:
     """Compute canonical SHA-256 hex digest over manifest payload excluding manifest_sha256."""
     payload = {k: v for k, v in raw.items() if k != "manifest_sha256"}
-    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
@@ -69,6 +69,8 @@ class ManifestValidationResult:
 
 
 def _as_str(val: Any, default: str = "") -> str:
+    if isinstance(val, bool):
+        raise ValueError(f"Expected string value, got boolean {val!r}")
     return default if val is None else str(val)
 
 
@@ -176,7 +178,7 @@ def load_factor_manifest(source: str | Path | dict[str, Any]) -> FactorManifest:
             best_horizon=best_horizon,
             gate6_pass=raw_g6,
             valid_regime=(
-                str(info["valid_regime"]) if info.get("valid_regime") is not None else None
+                _as_str(info["valid_regime"]) if info.get("valid_regime") is not None else None
             ),
             target_regimes=_parse_target_regimes(info.get("target_regimes")),
             regime_affinity=_opt_int(info.get("regime_affinity")),
