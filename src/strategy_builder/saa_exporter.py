@@ -273,7 +273,7 @@ def _build_evidence_payload(
         "rebalance_type": card.rebalance_type,
         "execution_timing": card.execution_timing,
         "pure_alpha_gate": {
-            "passed": bool(preset_res.get("passed", False)),
+            "passed": preset_res.get("passed") is True,
             "excess_cagr_2x": preset_res.get("excess_cagr_2x"),
             "ann_turnover_1way": preset_res.get("ann_turnover_1way"),
             "nw_alpha_ann": preset_res.get("nw_alpha_ann"),

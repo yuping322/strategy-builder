@@ -47,7 +47,9 @@ def build_weights(ctx: Any) -> pd.DataFrame:
             md["date"] = out_dt
         else:
             md["date"] = pd.to_datetime(s_dt, errors="coerce", format="mixed")
-    md = md[md["date"].notna()]
+    md = md[md["date"].notna() & md["symbol"].notna()].copy()
+    md["symbol"] = md["symbol"].astype(str).str.strip()
+    md = md[md["symbol"] != ""]
     md["date"] = md["date"].dt.normalize()
     raw_as_of = getattr(ctx, "as_of", None)
     if raw_as_of is not None and not pd.isna(raw_as_of):
@@ -86,7 +88,11 @@ def build_weights(ctx: Any) -> pd.DataFrame:
     if tranche_divisor < 1:
         tranche_divisor = 1
 
-    price_col = "hfq_close" if "hfq_close" in md.columns else "close"
+    price_col = (
+        "hfq_close"
+        if ("hfq_close" in md.columns and bool(md["hfq_close"].notna().any()))
+        else "close"
+    )
     grp_px = md.groupby("symbol", sort=False)[price_col]
     md["ret_1d"] = grp_px.pct_change(fill_method=None)
     md["ret_lb"] = grp_px.pct_change(lookback, fill_method=None)

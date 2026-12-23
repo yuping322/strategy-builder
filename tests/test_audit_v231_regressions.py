@@ -2005,3 +2005,121 @@ def test_round22_asia_shanghai_tz_preservation_nat_as_of_dup_cols_price_scrub_an
     assert any("max_single_stock_weight" in e for e in c_errs)
     assert any("max_industry_weight" in e for e in c_errs)
     assert any("tranche_divisor" in e for e in c_errs)
+
+
+def test_round23_symbol_whitespace_hfq_nan_fallback_doctor_missing_repo_timeout_and_passed_bool(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Round-23 regressions:
+    1. All 3 research strategies + template strip symbol whitespace and drop empty/NaN symbols.
+    2. objective_04 and strategy_template fall back to `close` when `hfq_close` column is all-NaN.
+    3. cli.run_doctor marks healthy=False when repo_root / research/ does not exist.
+    4. cli `submit` rejects non-positive or NaN --timeout with structured JSON error and exit code 2.
+    5. saa_exporter._build_evidence_payload treats string "false" for preset_res["passed"] as False.
+    """
+    import numpy as np
+
+    from research.objective_04_quality_shareholder_return.strategy import build_weights as bw04
+    from research.objective_06_etf_trend_defense.strategy import build_weights as bw06
+    from research.objective_11_ah_relative_value.strategy import build_weights as bw11
+    from strategy_builder.cli import main as cli_main
+    from strategy_builder.cli import run_doctor
+    from strategy_builder.contract import (
+        PresetSpec,
+        StrategyCard,
+        StrategyContext,
+        validate_target_weights_frame,
+    )
+    from strategy_builder.saa_exporter import _build_evidence_payload
+    from templates.strategy_template import build_weights as bw_tpl
+
+    # 1. Empty/whitespace & padded duplicate symbols cleanly stripped & deduplicated across all 4 strategies
+    df_ws = pd.DataFrame(
+        {
+            "date": list(pd.date_range("2025-01-02", periods=60)) * 3,
+            "symbol": ["000001.SZ"] * 60 + ["   "] * 60 + [" 000001.SZ "] * 60,
+            "close": list(np.linspace(10.0, 20.0, 60))
+            + list(np.linspace(10.0, 30.0, 60))
+            + list(np.linspace(10.0, 22.0, 60)),
+            "adv20": [1e8] * 180,
+        }
+    )
+    for fn, params in [
+        (bw04, {"lookback": 10, "top_k": 5, "rebal_every": 10, "min_adv20": 0.0}),
+        (bw06, {"ma_window": 10, "vol_window": 10, "top_k": 5, "rebal_every": 10}),
+        (bw11, {"short_window": 5, "long_window": 10, "top_k": 5, "rebal_every": 10, "min_adv20": 0.0}),
+        (bw_tpl, {"lookback": 10, "top_k": 5, "rebal_every": 10, "min_adv20": 0.0}),
+    ]:
+        w_out, errs = validate_target_weights_frame(
+            fn(StrategyContext(market_data=df_ws, as_of=None, preset_params=params, card=None))
+        )
+        assert errs == []
+        assert set(w_out["symbol"].unique()) == {"000001.SZ"}
+
+    # 2. All-NaN hfq_close falls back to valid close column
+    df_nan_hfq = pd.DataFrame(
+        {
+            "date": pd.date_range("2025-01-02", periods=60),
+            "symbol": ["000001.SZ"] * 60,
+            "close": np.linspace(10.0, 20.0, 60),
+            "hfq_close": [float("nan")] * 60,
+            "adv20": [1e8] * 60,
+        }
+    )
+    for fn in (bw04, bw_tpl):
+        w_fb, errs = validate_target_weights_frame(
+            fn(
+                StrategyContext(
+                    market_data=df_nan_hfq,
+                    as_of=None,
+                    preset_params={"lookback": 10, "top_k": 5, "rebal_every": 10, "min_adv20": 0.0},
+                    card=None,
+                )
+            )
+        )
+        assert errs == [] and not w_fb.empty
+
+    # 3. run_doctor fails closed on non-existent repo_root / missing research dir
+    rep = run_doctor(repo_root=tmp_path / "missing_repo")
+    assert rep["healthy"] is False
+    assert "repo_errors" in rep
+
+    # 4. cli submit rejects non-positive / NaN --timeout with structured JSON error and rc=2
+    rc = cli_main(
+        [
+            "submit",
+            "--entrypoint",
+            "x:y",
+            "--card",
+            "c.yaml",
+            "--qdata-root",
+            str(tmp_path),
+            "--timeout",
+            "-5",
+        ]
+    )
+    assert rc == 2
+    assert json.loads(capsys.readouterr().err)["submitted"] is False
+
+    # 5. _build_evidence_payload treats string "false" for passed strictly as False
+    card = StrategyCard(
+        strategy_id="s_r23",
+        track="low_freq",
+        rebalance_type="periodic",
+        execution_timing="t_close_to_t1_vwap",
+        required_data_feeds=("fulla_daily",),
+        max_portfolio_weight=0.25,
+        signal_origin="non_factor",
+        presets=(PresetSpec(name="p1", tranche_divisor=1),),
+    )
+    ev = _build_evidence_payload(
+        card=card,
+        preset_obj=card.presets[0],
+        passport={"verdict": "PASS", "preset_results": {"p1": {"passed": "false"}}},
+        logic_sha256="abc",
+        data_window="2025",
+        trial_ledger_hash="h",
+        reviewed_at="2026-12-23T00:00:00Z",
+    )
+    assert ev["pure_alpha_gate"]["passed"] is False

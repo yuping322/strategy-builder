@@ -39,7 +39,9 @@ def build_weights(ctx: Any) -> pd.DataFrame:
             md["date"] = out_dt
         else:
             md["date"] = pd.to_datetime(s_dt, errors="coerce", format="mixed")
-    md = md[md["date"].notna()]
+    md = md[md["date"].notna() & md["symbol"].notna()].copy()
+    md["symbol"] = md["symbol"].astype(str).str.strip()
+    md = md[md["symbol"] != ""]
     md["date"] = md["date"].dt.normalize()
     raw_as_of = getattr(ctx, "as_of", None)
     if raw_as_of is not None and not pd.isna(raw_as_of):

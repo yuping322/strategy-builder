@@ -6,6 +6,7 @@ import argparse
 import importlib
 import importlib.util
 import json
+import math
 import os
 import subprocess
 import sys
@@ -56,7 +57,11 @@ def run_doctor(*, repo_root: Path, qdata_root: str | None = None) -> dict[str, o
     strategies: list[dict[str, object]] = []
     ok = True
     research_dir = repo_root / "research"
-    if research_dir.is_dir():
+    repo_errors: list[str] = []
+    if not research_dir.is_dir():
+        ok = False
+        repo_errors.append(f"research directory not found under {repo_root}")
+    else:
         for obj_dir in sorted(
             p for p in research_dir.iterdir() if p.is_dir() and p.name.startswith("objective_")
         ):
@@ -95,13 +100,16 @@ def run_doctor(*, repo_root: Path, qdata_root: str | None = None) -> dict[str, o
                 ok = False
             strategies.append(item)
 
-    return {
+    result: dict[str, object] = {
         "healthy": ok,
         "python": sys.version.split()[0],
         "strategy_evaluation_installed": se_installed,
         "qdata": qdata_info,
         "strategies": strategies,
     }
+    if repo_errors:
+        result["repo_errors"] = repo_errors
+    return result
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -250,6 +258,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "submit":
         try:
+            if not math.isfinite(args.timeout) or args.timeout <= 0:
+                raise ValueError(f"timeout must be a positive finite number, got {args.timeout!r}")
             proc = run_strategy_eval_check(
                 entrypoint=args.entrypoint,
                 card_path=args.card,
