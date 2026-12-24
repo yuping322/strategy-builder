@@ -117,6 +117,15 @@ def _parse_direction(raw_dir: Any, fid: str) -> int:
     return d
 
 
+def _parse_eval_window(val: Any, fid: str) -> int | None:
+    days = _opt_int(val)
+    if days is not None and days < 1:
+        raise ValueError(
+            f"Manifest factor entry {fid!r} has invalid eval_window_days={val!r}; expected >= 1"
+        )
+    return days
+
+
 def _parse_target_regimes(val: Any) -> tuple[str, ...]:
     if not val:
         return ()
@@ -124,7 +133,18 @@ def _parse_target_regimes(val: Any) -> tuple[str, ...]:
         s = val.strip()
         return (s,) if s else ()
     if isinstance(val, (list, tuple)):
-        return tuple(str(x) for x in val if x is not None and str(x).strip())
+        out_r: list[str] = []
+        for x in val:
+            if x is None:
+                continue
+            if not isinstance(x, str):
+                raise ValueError(
+                    f"Invalid target_regimes item {x!r}; expected str, got {type(x).__name__}"
+                )
+            xs = x.strip()
+            if xs:
+                out_r.append(xs)
+        return tuple(out_r)
     raise ValueError(f"Invalid target_regimes={val!r}; expected list/tuple of strings")
 
 
@@ -146,7 +166,7 @@ def load_factor_manifest(source: str | Path | dict[str, Any]) -> FactorManifest:
             f"allowed={ALLOWED_SCHEMA_VERSIONS}"
         )
 
-    declared_sha = str(raw.get("manifest_sha256", "") or "")
+    declared_sha = _as_str(raw.get("manifest_sha256"), "")
     if declared_sha:
         actual_sha = compute_manifest_sha256(raw)
         if declared_sha != actual_sha:
@@ -186,7 +206,7 @@ def load_factor_manifest(source: str | Path | dict[str, Any]) -> FactorManifest:
             ),
             target_regimes=_parse_target_regimes(info.get("target_regimes")),
             regime_affinity=_opt_int(info.get("regime_affinity")),
-            eval_window_days=_opt_int(info.get("eval_window_days")),
+            eval_window_days=_parse_eval_window(info.get("eval_window_days"), str(fid)),
             icir=_opt_float(info.get("icir")),
             q_value=_opt_float(info.get("q_value")),
             gate7_retention=_opt_float(info.get("gate7_retention")),

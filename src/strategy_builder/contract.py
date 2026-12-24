@@ -30,7 +30,12 @@ SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
 
 def is_safe_identifier(value: str) -> bool:
-    return bool(value) and ".." not in value and bool(SAFE_IDENTIFIER_RE.match(value))
+    return (
+        isinstance(value, str)
+        and bool(value)
+        and ".." not in value
+        and bool(SAFE_IDENTIFIER_RE.match(value))
+    )
 
 
 @dataclass(frozen=True)
@@ -121,6 +126,8 @@ class StrategyCard:
             errs.append("strategy_id must be a non-empty string")
         elif not is_safe_identifier(self.strategy_id):
             errs.append(f"strategy_id {self.strategy_id!r} contains unsafe path characters")
+        if self.family_id is not None and self.family_id != "" and not is_safe_identifier(self.family_id):
+            errs.append(f"family_id {self.family_id!r} contains unsafe path characters")
         if self.track not in ALLOWED_TRACKS:
             errs.append(f"invalid track={self.track!r}; allowed={ALLOWED_TRACKS}")
         if self.rebalance_type not in ALLOWED_REBALANCE_TYPES:

@@ -648,6 +648,7 @@ def test_round6_tz_parquet_factor_bridge_saa_preset_results_and_cli_errors(tmp_p
         passport_path=pp,
         output_dir=tmp_path / "saa_out",
         preset="standard_20",
+        allow_draft=True,
     )
     assert res.weights_sha256 is None
     assert res.strategy_module_path.is_file()
@@ -2699,3 +2700,163 @@ def test_round30_primitives_strict_int_and_invariants_dynamic_exec_ast_parity(
     assert any("bad_exec.py" in e and "exec()" in e for e in errs), errs
     assert any("bad_dyn.py" in e and "__import__()" in e for e in errs), errs
     assert not any("ok_re.py" in e for e in errs), errs
+
+
+def test_round31_passport_preset_results_and_strict_schema_guards(
+    tmp_path: Path,
+) -> None:
+    """Round 31: fail-closed validation of passport preset_results type, per-preset dict type,
+    contradictory preset_results[preset].passed != True, non-string approved_presets entries,
+    and strict string parsing in eval_bridge._discover_passport.
+    """
+    from strategy_builder.eval_bridge import _discover_passport
+    from strategy_builder.saa_exporter import export_saa_package
+
+    strat_p = tmp_path / "strategy.py"
+    strat_p.write_text("def build_weights(ctx):\n    return None\n", encoding="utf-8")
+    card_p = tmp_path / "card.yaml"
+    card_p.write_text(
+        "strategy_id: test_saa_r31\nversion: '1.0.0'\nsignal_origin: non_factor\n"
+        "required_data_feeds: [fulla_daily]\ntranche_divisor: 1\n"
+        "presets:\n  - name: base\n    params: {}\n",
+        encoding="utf-8",
+    )
+
+    def _write_pp(name: str, obj: dict[str, object]) -> Path:
+        p = tmp_path / f"{name}.json"
+        p.write_text(json.dumps(obj), encoding="utf-8")
+        return p
+
+    base_pp: dict[str, object] = {
+        "schema_version": "strategy_passport/1.0",
+        "strategy_id": "test_saa_r31",
+        "verdict": "PASS",
+        "approved_presets": ["base"],
+        "expires_at": "2099-01-01T00:00:00Z",
+    }
+
+    # 1. Non-dict preset_results rejected
+    pp_list = _write_pp("pp_list", {**base_pp, "preset_results": []})
+    with pytest.raises(ValueError, match="preset_results must be an object"):
+        export_saa_package(
+            strategy_path=strat_p, card_path=card_p, passport_path=pp_list,
+            output_dir=tmp_path / "o1", verify_hash=False,
+        )
+
+    # 2. Non-dict preset_results[preset] rejected
+    pp_str = _write_pp("pp_str", {**base_pp, "preset_results": {"base": "yes"}})
+    with pytest.raises(ValueError, match="must be an object"):
+        export_saa_package(
+            strategy_path=strat_p, card_path=card_p, passport_path=pp_str,
+            output_dir=tmp_path / "o2", verify_hash=False,
+        )
+
+    # 3. Contradictory preset_results[preset].passed == False rejected when allow_draft=False
+    pp_false = _write_pp("pp_false", {**base_pp, "preset_results": {"base": {"passed": False}}})
+    with pytest.raises(ValueError, match="passed is not True"):
+        export_saa_package(
+            strategy_path=strat_p, card_path=card_p, passport_path=pp_false,
+            output_dir=tmp_path / "o3", verify_hash=False,
+        )
+
+    # 4. Non-string approved_presets entries rejected
+    pp_bad_app = _write_pp("pp_bad_app", {**base_pp, "approved_presets": [True, 123]})
+    with pytest.raises(ValueError, match="must all be strings"):
+        export_saa_package(
+            strategy_path=strat_p, card_path=card_p, passport_path=pp_bad_app,
+            output_dir=tmp_path / "o4", verify_hash=False,
+        )
+
+    # 5. eval_bridge._discover_passport ignores non-string verdict and non-string approved_presets items
+    disc_dir = tmp_path / "disc"
+    disc_dir.mkdir()
+    (disc_dir / "s_passport.json").write_text(
+        json.dumps({"verdict": True, "approved_presets": ["ok_preset", True, 123]}),
+        encoding="utf-8",
+    )
+    _, verdict, approved = _discover_passport(disc_dir)
+    assert verdict is None
+    assert approved == ("ok_preset",)
+
+
+def test_round32_safe_identifier_family_id_and_manifest_strict_fields(
+    tmp_path: Path,
+) -> None:
+    """Round 32: non-string guard in is_safe_identifier (closing TypeError in weight_exporter),
+    family_id traversal rejection in StrategyCard.validate(), and strict validation of
+    target_regimes items, eval_window_days >= 1, and manifest_sha256 in manifest_loader.
+    """
+    from strategy_builder.contract import is_safe_identifier, load_strategy_card
+    from strategy_builder.manifest_loader import load_factor_manifest
+    from strategy_builder.weight_exporter import export_target_weights
+
+    # 1. is_safe_identifier rejects non-string types cleanly without raising TypeError
+    assert is_safe_identifier(True) is False  # type: ignore[arg-type]
+    assert is_safe_identifier(123) is False  # type: ignore[arg-type]
+    assert is_safe_identifier(None) is False  # type: ignore[arg-type]
+    assert is_safe_identifier("valid_id_1") is True
+
+    w_ok = pd.DataFrame({"date": ["2025-01-02"], "symbol": ["000001.SZ"], "weight": [0.5]})
+    for sid, pname in ((True, "base"), ("ok", True), (123, "base")):
+        with pytest.raises(ValueError, match="Unsafe path identifier"):
+            export_target_weights(
+                w_ok,
+                strategy_id=sid,  # type: ignore[arg-type]
+                preset_name=pname,  # type: ignore[arg-type]
+                output_dir=tmp_path / "wout_r32",
+            )
+
+    # 2. family_id path traversal rejected by StrategyCard.validate()
+    bad_card = load_strategy_card(
+        {
+            "strategy_id": "ok_r32",
+            "family_id": "../evil",
+            "signal_origin": "non_factor",
+            "required_data_feeds": ["fulla_daily"],
+            "tranche_divisor": 1,
+        }
+    )
+    assert any("family_id" in e and "unsafe" in e for e in bad_card.validate())
+
+    # 3. manifest_loader rejects non-string target_regimes items, eval_window_days < 1, non-str manifest_sha256
+    for bad_tr in ([True], [123]):
+        with pytest.raises(ValueError, match="target_regimes item"):
+            load_factor_manifest(
+                {
+                    "schema_version": "factor_manifest/1.1",
+                    "factors": {
+                        "f1": {
+                            "route": "MAIN_POOL",
+                            "direction": 1,
+                            "best_horizon": 20,
+                            "gate6_pass": True,
+                            "target_regimes": bad_tr,
+                        }
+                    },
+                }
+            )
+    for bad_ew in (0, -10):
+        with pytest.raises(ValueError, match="eval_window_days"):
+            load_factor_manifest(
+                {
+                    "schema_version": "factor_manifest/1.1",
+                    "factors": {
+                        "f1": {
+                            "route": "MAIN_POOL",
+                            "direction": 1,
+                            "best_horizon": 20,
+                            "gate6_pass": True,
+                            "eval_window_days": bad_ew,
+                        }
+                    },
+                }
+            )
+    for bad_sha in (True, 12345):
+        with pytest.raises(ValueError, match="Expected string value"):
+            load_factor_manifest(
+                {
+                    "schema_version": "factor_manifest/1.1",
+                    "manifest_sha256": bad_sha,
+                    "factors": {},
+                }
+            )

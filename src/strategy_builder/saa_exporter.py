@@ -467,7 +467,9 @@ def export_saa_package(
     if raw_approved is None:
         approved_presets: list[str] = []
     elif isinstance(raw_approved, list):
-        approved_presets = [str(x) for x in raw_approved]
+        if not all(isinstance(x, str) for x in raw_approved):
+            raise ValueError("Passport approved_presets entries must all be strings")
+        approved_presets = list(raw_approved)
     else:
         raise ValueError(
             f"Passport approved_presets must be a list, got {type(raw_approved).__name__}"
@@ -520,6 +522,22 @@ def export_saa_package(
                     f"Passport expired at {expires_at} (current UTC={now.isoformat()}). Re-run strategy-eval check."
                 )
 
+    raw_preset_results = passport.get("preset_results")
+    if not allow_draft:
+        if raw_preset_results is not None and not isinstance(raw_preset_results, dict):
+            raise ValueError(
+                f"Passport preset_results must be an object, got {type(raw_preset_results).__name__}"
+            )
+        if isinstance(raw_preset_results, dict) and preset_obj.name in raw_preset_results:
+            raw_entry = raw_preset_results[preset_obj.name]
+            if not isinstance(raw_entry, dict):
+                raise ValueError(
+                    f"Passport preset_results[{preset_obj.name!r}] must be an object, got {type(raw_entry).__name__}"
+                )
+            if "passed" in raw_entry and raw_entry.get("passed") is not True:
+                raise ValueError(
+                    f"Refusing SAA export: passport preset_results[{preset_obj.name!r}].passed is not True"
+                )
     preset_res = _get_preset_result(passport, preset_obj.name)
     weights_sha256 = preset_res.get("weights_sha256")
     reviewed_at = now.isoformat()

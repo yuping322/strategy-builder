@@ -129,9 +129,14 @@ def _discover_passport(
         data = json.loads(pp_path.read_text(encoding="utf-8-sig"))
         if not isinstance(data, dict):
             return pp_path, None, ()
-        verdict = str(data.get("verdict")) if data.get("verdict") is not None else None
+        raw_verdict = data.get("verdict")
+        verdict = raw_verdict if isinstance(raw_verdict, str) else None
         raw_approved = data.get("approved_presets")
-        approved = tuple(str(x) for x in raw_approved) if isinstance(raw_approved, list) else ()
+        approved = (
+            tuple(x for x in raw_approved if isinstance(x, str))
+            if isinstance(raw_approved, list)
+            else ()
+        )
         return pp_path, verdict, approved
     except (OSError, ValueError):
         return pp_path, None, ()
