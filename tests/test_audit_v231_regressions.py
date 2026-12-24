@@ -2860,3 +2860,90 @@ def test_round32_safe_identifier_family_id_and_manifest_strict_fields(
                     "factors": {},
                 }
             )
+
+
+def test_round33_route_bare_str_and_saa_identifier_guards(tmp_path: Path) -> None:
+    """Round 33: manifest route enum validation, bare-str sequence & non-str table_name guards, and SAA module identifier guard."""
+    import json
+
+    import pandas as pd
+
+    from strategy_builder.manifest_loader import load_factor_manifest
+    from strategy_builder.primitives import apply_rank_buffer
+    from strategy_builder.qdata_bridge import QDataLakeError, load_qdata_table
+    from strategy_builder.saa_exporter import export_saa_package
+
+    # 1. manifest_loader rejects unknown route
+    with pytest.raises(ValueError, match="unsupported route"):
+        load_factor_manifest(
+            {
+                "schema_version": "factor_manifest/1.0",
+                "factors": {
+                    "f1": {"route": "BOGUS_ROUTE", "direction": 1, "best_horizon": 20}
+                },
+            }
+        )
+
+    # 2. qdata_bridge rejects non-str table_name as QDataLakeError and bare str/non-str columns as ValueError
+    tbl_dir = tmp_path / "market_data" / "daily" / "stock_daily"
+    tbl_dir.mkdir(parents=True)
+    pd.DataFrame(
+        {"symbol": ["000001.SZ"], "date": ["2024-01-02"], "close": [10.0]}
+    ).to_parquet(tbl_dir / "2024_01.parquet", index=False)
+
+    with pytest.raises(QDataLakeError, match="Invalid qdata table_name"):
+        load_qdata_table(tmp_path, True)  # type: ignore[arg-type]
+    with pytest.raises(QDataLakeError, match="Invalid qdata table_name"):
+        load_qdata_table(tmp_path, 123)  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="not bare str"):
+        load_qdata_table(tmp_path, "stock_daily", columns="close")
+    with pytest.raises(ValueError, match="must all be strings"):
+        load_qdata_table(tmp_path, "stock_daily", columns=["close", 123])  # type: ignore[list-item]
+
+    # 3. primitives.apply_rank_buffer rejects bare str/bytes for ranked_symbols / incumbents
+    with pytest.raises(ValueError, match="not bare str/bytes"):
+        apply_rank_buffer("000001.SZ", [], top_k=1, rank_buffer=1, max_replace=1)
+    with pytest.raises(ValueError, match="not bare str/bytes"):
+        apply_rank_buffer(["000001.SZ"], "000001.SZ", top_k=1, rank_buffer=1, max_replace=1)
+
+    # 4. saa_exporter rejects non-Python-identifier or keyword strategy_id
+    strat_py = tmp_path / "strategy.py"
+    strat_py.write_text(
+        "import pandas as pd\n"
+        "def build_weights(ctx, params):\n"
+        "    return pd.DataFrame(columns=['date','symbol','weight'])\n",
+        encoding="utf-8",
+    )
+    passport = tmp_path / "passport.json"
+    passport.write_text(
+        json.dumps({"strategy_id": "my-dashed.strat", "verdict": "PASS", "approved_presets": ["p1"]}),
+        encoding="utf-8",
+    )
+    for bad_sid in ("my-dashed.strat", "class"):
+        card_yaml = tmp_path / f"card_{bad_sid.replace('.', '_')}.yaml"
+        card_yaml.write_text(
+            f"strategy_id: {bad_sid}\n"
+            "version: '1.0.0'\n"
+            "track: low_freq\n"
+            "rebalance_type: periodic\n"
+            "execution_timing: t_close_to_t1_open\n"
+            "required_data_feeds: [stock_daily]\n"
+            "signal_origin: non_factor\n"
+            "max_portfolio_weight: 1.0\n"
+            "max_single_stock_weight: 0.1\n"
+            "max_industry_weight: 0.25\n"
+            "presets:\n"
+            "  - name: p1\n"
+            "    tranche_divisor: 1\n"
+            "    params: {}\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="non-keyword Python identifier"):
+            export_saa_package(
+                strategy_path=strat_py,
+                card_path=card_yaml,
+                passport_path=passport,
+                output_dir=tmp_path / "out",
+                allow_draft=True,
+            )

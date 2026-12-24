@@ -24,6 +24,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import keyword
 import math
 import pprint
 import sys
@@ -435,6 +436,11 @@ def export_saa_package(
     card_errors = card.validate()
     if card_errors:
         raise ValueError("Invalid StrategyCard:\n" + "\n".join(card_errors))
+    if not card.strategy_id.isidentifier() or keyword.iskeyword(card.strategy_id):
+        raise ValueError(
+            f"Refusing SAA export: strategy_id={card.strategy_id!r} must be a valid "
+            "non-keyword Python identifier for an importable SAA module filename"
+        )
 
     # 3. Compute live canonical logic_sha256 (v0.3.3 default + v0.3.2 legacy fallback when signal_semantics=='auto')
     computed_logic_sha = compute_logic_sha256_from_source(

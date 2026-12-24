@@ -195,9 +195,15 @@ def load_factor_manifest(source: str | Path | dict[str, Any]) -> FactorManifest:
             raise ValueError(
                 f"Manifest factor entry {fid!r} has non-boolean gate6_pass={raw_g6!r}"
             )
+        route = _as_str(info.get("route"), "MAIN_POOL")
+        if route not in ALLOWED_ROUTES:
+            raise ValueError(
+                f"Manifest factor entry {fid!r} has unsupported route={route!r}; "
+                f"allowed={ALLOWED_ROUTES}"
+            )
         factors[str(fid)] = AdmittedFactorEntry(
             factor_id=str(fid),
-            route=_as_str(info.get("route"), "MAIN_POOL"),
+            route=route,
             direction=direction,
             best_horizon=best_horizon,
             gate6_pass=raw_g6,

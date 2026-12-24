@@ -59,7 +59,13 @@ def canonicalize_a_share_symbol(raw: object) -> str:
 
 
 def _resolve_table_dir(qdata_root: Path, table_name: str) -> Path:
-    if not table_name or ".." in table_name or "/" in table_name or "\\" in table_name:
+    if (
+        not isinstance(table_name, str)
+        or not table_name
+        or ".." in table_name
+        or "/" in table_name
+        or "\\" in table_name
+    ):
         raise QDataLakeError(f"Invalid qdata table_name={table_name!r}")
     candidates: list[Path] = []
     for base in (qdata_root / "market_data", qdata_root):
@@ -269,9 +275,16 @@ def load_qdata_table(
 
     proj_cols: list[str] | None = None
     if columns is not None:
+        if isinstance(columns, (str, bytes)):
+            raise ValueError(
+                f"columns must be a sequence of column names, not bare {type(columns).__name__}"
+            )
+        col_list = list(columns)
+        if not all(isinstance(c, str) for c in col_list):
+            raise ValueError("columns entries must all be strings")
         proj_cols = list(
             dict.fromkeys(
-                [*columns, *_SYMBOL_COL_CANDIDATES, "date", "trade_date"]
+                [*col_list, *_SYMBOL_COL_CANDIDATES, "date", "trade_date"]
             )
         )
 

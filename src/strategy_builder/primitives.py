@@ -13,6 +13,10 @@ from collections.abc import Mapping, Sequence
 
 
 def _dedupe_preserve_order(items: Sequence[str]) -> list[str]:
+    if isinstance(items, (str, bytes)):
+        raise ValueError(
+            f"Expected a sequence of symbols, not bare {type(items).__name__}"
+        )
     seen: set[str] = set()
     out: list[str] = []
     for item in items:
@@ -41,6 +45,8 @@ def apply_rank_buffer(
         or not isinstance(max_replace, int)
     ):
         raise ValueError("top_k, rank_buffer, and max_replace must be integers, not bool")
+    if isinstance(ranked_symbols, (str, bytes)) or isinstance(incumbents, (str, bytes)):
+        raise ValueError("ranked_symbols and incumbents must be sequences of symbols, not bare str/bytes")
     if top_k <= 0 or not ranked_symbols:
         return []
     ranked_unique = _dedupe_preserve_order(ranked_symbols)
