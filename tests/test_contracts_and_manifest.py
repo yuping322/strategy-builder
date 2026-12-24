@@ -6,7 +6,6 @@ from pathlib import Path
 
 import pandas as pd
 
-from research.testing.fixtures import write_synthetic_factor_manifest
 from strategy_builder.contract import (
     compute_weights_sha256,
     load_strategy_card,
@@ -16,6 +15,7 @@ from strategy_builder.manifest_loader import (
     load_factor_manifest,
     validate_card_against_manifest,
 )
+from tests.fixtures import write_synthetic_factor_manifest
 
 
 def _base_card_dict() -> dict:

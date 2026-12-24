@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify v2.0 documentation completeness and absence of legacy G5 account-skeleton instructions."""
+"""Verify v2.4 frozen zero-strategy infrastructure docs and absence of legacy/strategy directories."""
 
 from __future__ import annotations
 
@@ -13,9 +13,14 @@ REQUIRED_DOCS = (
     "docs/ARCHITECTURE_V2.md",
     "docs/MIGRATION_CHECKLIST_FROM_V1.md",
 )
-FORBIDDEN_LEGACY_DIRS = (
-    "templates/strategy-project",
-    "templates/account-skeleton",
+FORBIDDEN_PATHS = (
+    "research",
+    "templates",
+    "backtest.py",
+    "scripts/scaffold_strategy.py",
+    "scripts/run_colab_hub_task.py",
+    "scripts/check_research_projects.py",
+    "scripts/check_research_invariants.py",
 )
 
 
@@ -25,14 +30,20 @@ def check_docs(root: Path = ROOT) -> list[str]:
         p = root / rel
         if not p.is_file() or p.stat().st_size == 0:
             errs.append(f"Missing or empty required doc: {rel}")
-    for legacy in FORBIDDEN_LEGACY_DIRS:
-        if (root / legacy).exists():
-            errs.append(f"Legacy overlapping template directory still exists: {legacy}")
+    for forbidden in FORBIDDEN_PATHS:
+        if (root / forbidden).exists():
+            errs.append(f"Zero-strategy freeze violated: forbidden path still exists: {forbidden}")
     readme = root / "README.md"
     if readme.is_file():
         txt = readme.read_text(encoding="utf-8")
         if "strategy-evaluation" not in txt or "quant-data-platform" not in txt:
-            errs.append("README.md must document upstream quant-data-platform and downstream strategy-evaluation")
+            errs.append(
+                "README.md must document upstream quant-data-platform and downstream strategy-evaluation"
+            )
+        if "short_alpha_admission_extensions" not in txt:
+            errs.append(
+                "README.md must document SAA extension package export target (short_alpha_admission_extensions)"
+            )
     return errs
 
 
@@ -42,7 +53,7 @@ def main() -> int:
         for e in errs:
             print(f"[FAIL] {e}", file=sys.stderr)
         return 1
-    print("[OK] Documentation and legacy-cleanup checks passed.")
+    print("[OK] Documentation and zero-strategy freeze checks passed.")
     return 0
 
 

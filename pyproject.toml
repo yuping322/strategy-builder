@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "strategy-builder"
-version = "2.3.1"
-description = "Industrial-grade L2a Strategy Construction Layer bridging quant-data-platform (qdata v3.6/v3.7), factor-evaluation (factor_manifest/1.0 & 1.1), strategy-evaluation (v0.3.3), and SAA-compliant handover."
+version = "2.4.0"
+description = "Frozen, zero-strategy L2a factor-to-strategy construction and SAA-extension export infrastructure."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -25,10 +25,6 @@ factors = [
 eval = [
     "strategy-evaluation>=0.3.3",
 ]
-specialty-data = [
-    "akshare>=1.18.21",
-    "tushare>=1.4.29",
-]
 dev = [
     "pytest>=8.0",
     "pytest-cov>=5.0",
@@ -40,10 +36,10 @@ dev = [
 strategy-builder = "strategy_builder.cli:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/strategy_builder", "research"]
+packages = ["src/strategy_builder"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "research"]
+testpaths = ["tests"]
 pythonpath = ["src", "."]
 addopts = "-q --import-mode=importlib"
 

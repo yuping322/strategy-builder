@@ -6,13 +6,14 @@ import json
 from pathlib import Path
 
 import pyarrow.parquet as pq
+import pytest
 
-from research.testing.fixtures import write_synthetic_qdata_lake
 from strategy_builder.cli import main as builder_main
 from strategy_builder.qdata_bridge import (
     canonicalize_a_share_symbol,
     load_qdata_market_panel,
 )
+from tests.fixtures import write_synthetic_qdata_lake, write_synthetic_strategy_fixture
 
 
 def test_symbol_canonicalization_qdata_v36_rules() -> None:
@@ -24,20 +25,31 @@ def test_symbol_canonicalization_qdata_v36_rules() -> None:
     assert canonicalize_a_share_symbol("830799") == "830799.BJ"
 
 
-def test_qdata_lake_loading_and_cli_build_export(tmp_path: Path, capsys) -> None:
+def test_qdata_lake_loading_and_cli_build_export(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     lake = write_synthetic_qdata_lake(tmp_path / "qdata", n_days=120, n_symbols=16)
-    panel = load_qdata_market_panel(lake, start_date="2023-01-01", end_date="2023-12-31", compact=True)
+    panel = load_qdata_market_panel(
+        lake, start_date="2023-01-01", end_date="2023-12-31", compact=True
+    )
     assert not panel.empty
     assert {"date", "symbol", "close", "adv20", "is_suspended", "industry"}.issubset(panel.columns)
+
+    ext_pkg = tmp_path / "ext_strat_pkg"
+    _, card_yaml = write_synthetic_strategy_fixture(
+        ext_pkg, strategy_id="demo_build_v1", preset_name="compact_20"
+    )
+    (ext_pkg / "__init__.py").write_text("", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
 
     out_dir = tmp_path / "weights_out"
     rc = builder_main(
         [
             "build",
             "--entrypoint",
-            "research.objective_04_quality_shareholder_return.strategy:build_weights",
+            "ext_strat_pkg.strategy:build_weights",
             "--card",
-            "research/objective_04_quality_shareholder_return/card.yaml",
+            str(card_yaml),
             "--qdata-root",
             str(lake),
             "--preset",

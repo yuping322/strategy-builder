@@ -22,7 +22,7 @@ from strategy_builder.qdata_bridge import (
     _resolve_table_dir,
     load_qdata_market_panel,
 )
-from strategy_builder.saa_exporter import export_saa_package, verify_zero_external_dependencies
+from strategy_builder.saa_exporter import export_saa_package
 from strategy_builder.weight_exporter import export_target_weights
 
 
@@ -41,11 +41,15 @@ def _load_callable(spec: str) -> Any:
 
 
 def run_doctor(*, repo_root: Path, qdata_root: str | None = None) -> dict[str, object]:
-    """Run environment, data-lake, and research-strategy health diagnostics."""
+    """Run environment, data-lake, and zero-strategy frozen-infrastructure health diagnostics."""
     resolved_qdata = qdata_root or os.environ.get(ENV_QDATA_ROOT)
     qdata_info: dict[str, object] = {"configured": bool(resolved_qdata), "root": resolved_qdata}
+    ok = True
     if resolved_qdata:
         root_p = Path(resolved_qdata)
+        if not root_p.is_dir():
+            ok = False
+            qdata_info["error"] = f"qdata root directory does not exist: {root_p}"
         for tbl in ("stock_daily", "adj_factor", "etf_hist"):
             try:
                 loc = _resolve_table_dir(root_p, tbl)
@@ -54,68 +58,37 @@ def run_doctor(*, repo_root: Path, qdata_root: str | None = None) -> dict[str, o
                 qdata_info[tbl] = {"ok": False, "error": str(exc)}
 
     se_installed = importlib.util.find_spec("strategy_evaluation") is not None
-    strategies: list[dict[str, object]] = []
-    ok = True
-    research_dir = repo_root / "research"
     repo_errors: list[str] = []
-    if not research_dir.is_dir():
+    if not (repo_root / "src" / "strategy_builder").is_dir():
         ok = False
-        repo_errors.append(f"research directory not found under {repo_root}")
-    else:
-        for obj_dir in sorted(
-            p for p in research_dir.iterdir() if p.is_dir() and p.name.startswith("objective_")
-        ):
-            card_path = obj_dir / "card.yaml"
-            strat_path = obj_dir / "strategy.py"
-            item: dict[str, object] = {"objective": obj_dir.name}
-            if card_path.is_file():
-                try:
-                    card = load_strategy_card(card_path)
-                    card_errs = card.validate()
-                    item["strategy_id"] = card.strategy_id
-                except (ValueError, TypeError, OSError) as exc:
-                    card_errs = [str(exc)]
-                item["card_valid"] = len(card_errs) == 0
-                item["card_errors"] = card_errs
-                if card_errs:
-                    ok = False
-            else:
-                item["card_valid"] = False
-                item["card_errors"] = ["card.yaml missing"]
-                ok = False
-            if strat_path.is_file():
-                try:
-                    dep_errs = verify_zero_external_dependencies(
-                        strat_path.read_text(encoding="utf-8-sig"), filename=str(strat_path)
-                    )
-                except (OSError, UnicodeDecodeError) as exc:
-                    dep_errs = [str(exc)]
-                item["saa_zero_dep_ready"] = len(dep_errs) == 0
-                item["saa_dep_errors"] = dep_errs
-                if dep_errs:
-                    ok = False
-            else:
-                item["saa_zero_dep_ready"] = False
-                item["saa_dep_errors"] = ["strategy.py missing"]
-                ok = False
-            strategies.append(item)
+        repo_errors.append(f"src/strategy_builder directory not found under {repo_root}")
+
+    zero_strategy_verified = True
+    for forbidden in ("research", "templates", "strategies"):
+        if (repo_root / forbidden).exists():
+            ok = False
+            zero_strategy_verified = False
+            repo_errors.append(
+                f"zero-strategy freeze violated: {forbidden}/ must not exist under {repo_root}"
+            )
 
     result: dict[str, object] = {
         "healthy": ok,
+        "mode": "frozen_zero_strategy_infra",
+        "zero_strategy_verified": zero_strategy_verified,
         "python": sys.version.split()[0],
         "strategy_evaluation_installed": se_installed,
         "qdata": qdata_info,
-        "strategies": strategies,
+        "strategies": [],
     }
     if repo_errors:
         result["repo_errors"] = repo_errors
     return result
 
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="strategy-builder",
-        description="L2a Strategy Construction Layer CLI.",
+        description="Frozen L2a factor-to-strategy construction and SAA-extension export CLI.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -179,7 +152,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Allow dry-run export even when passport verdict != PASS (marks DRAFT_NOT_ADMITTED).",
     )
 
-    p_doc = sub.add_parser("doctor", help="Run environment, qdata, and strategy health diagnostics.")
+    p_doc = sub.add_parser("doctor", help="Run environment, qdata, and zero-strategy infrastructure health diagnostics.")
     p_doc.add_argument("--repo-root", default=".")
     p_doc.add_argument("--qdata-root", default=None)
     return parser

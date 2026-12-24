@@ -16,29 +16,29 @@ from strategy_builder.saa_exporter import (
     export_saa_package,
     verify_zero_external_dependencies,
 )
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
-OBJ04_DIR = REPO_ROOT / "research" / "objective_04_quality_shareholder_return"
+from tests.fixtures import write_synthetic_strategy_fixture
 
 
 def _write_passport(
     path: Path,
     *,
+    strat_path: Path,
+    card_path: Path,
     verdict: str = "PASS",
     approved_presets: list[str] | None = None,
     logic_sha256: str | None = None,
     expires_at: str = "2099-03-22T05:30:00+00:00",
 ) -> Path:
+    card = load_strategy_card(card_path)
     if logic_sha256 is None:
-        src = (OBJ04_DIR / "strategy.py").read_text(encoding="utf-8")
-        card = load_strategy_card(OBJ04_DIR / "card.yaml")
+        src = strat_path.read_text(encoding="utf-8")
         logic_sha256 = compute_logic_sha256_from_source(src, card)
     payload = {
         "schema_version": "strategy_passport/1.0",
         "mode": "entrypoint",
         "verdict": verdict,
-        "strategy_id": "quality_shareholder_return_v2",
-        "family_id": "quality_shareholder_return",
+        "strategy_id": card.strategy_id,
+        "family_id": card.family_id,
         "track": "low_freq",
         "orthogonality_scope": "incremental",
         "logic_sha256": logic_sha256,
@@ -73,8 +73,9 @@ def _write_passport(
     return path
 
 
-def test_zero_dependency_ast_gate_allows_stdlib_numpy_pandas() -> None:
-    code = (OBJ04_DIR / "strategy.py").read_text(encoding="utf-8")
+def test_zero_dependency_ast_gate_allows_stdlib_numpy_pandas(tmp_path: Path) -> None:
+    strat_py, _ = write_synthetic_strategy_fixture(tmp_path / "fixture")
+    code = strat_py.read_text(encoding="utf-8")
     assert verify_zero_external_dependencies(code) == []
 
 
@@ -87,12 +88,20 @@ def test_zero_dependency_ast_gate_blocks_framework_and_relative_imports() -> Non
 
 
 def test_export_saa_pass_generates_compliant_three_file_bundle(tmp_path: Path) -> None:
-    passport = _write_passport(tmp_path / "quality_shareholder_return_v2_passport.json", verdict="PASS")
+    strat_py, card_yaml = write_synthetic_strategy_fixture(
+        tmp_path / "fixture", strategy_id="quality_shareholder_return_v2"
+    )
+    passport = _write_passport(
+        tmp_path / "quality_shareholder_return_v2_passport.json",
+        strat_path=strat_py,
+        card_path=card_yaml,
+        verdict="PASS",
+    )
     out_dir = tmp_path / "saa_out"
 
     res = export_saa_package(
-        strategy_path=OBJ04_DIR / "strategy.py",
-        card_path=OBJ04_DIR / "card.yaml",
+        strategy_path=strat_py,
+        card_path=card_yaml,
         passport_path=passport,
         output_dir=out_dir,
         preset="standard_20",
@@ -124,31 +133,36 @@ def test_export_saa_pass_generates_compliant_three_file_bundle(tmp_path: Path) -
 
 
 def test_export_saa_blocks_hash_drift_and_expired_passport(tmp_path: Path) -> None:
-    # 1. Hash drift must be rejected
+    strat_py, card_yaml = write_synthetic_strategy_fixture(
+        tmp_path / "fixture", strategy_id="quality_shareholder_return_v2"
+    )
     drifted = _write_passport(
         tmp_path / "drifted_passport.json",
+        strat_path=strat_py,
+        card_path=card_yaml,
         verdict="PASS",
         logic_sha256="0" * 64,
     )
     with pytest.raises(ValueError, match="Hash drift detected"):
         export_saa_package(
-            strategy_path=OBJ04_DIR / "strategy.py",
-            card_path=OBJ04_DIR / "card.yaml",
+            strategy_path=strat_py,
+            card_path=card_yaml,
             passport_path=drifted,
             output_dir=tmp_path / "drift_out",
             preset="standard_20",
         )
 
-    # 2. Expired passport must be rejected
     expired = _write_passport(
         tmp_path / "expired_passport.json",
+        strat_path=strat_py,
+        card_path=card_yaml,
         verdict="PASS",
         expires_at="2020-01-01T00:00:00+00:00",
     )
     with pytest.raises(ValueError, match="Passport expired"):
         export_saa_package(
-            strategy_path=OBJ04_DIR / "strategy.py",
-            card_path=OBJ04_DIR / "card.yaml",
+            strategy_path=strat_py,
+            card_path=card_yaml,
             passport_path=expired,
             output_dir=tmp_path / "exp_out",
             preset="standard_20",
@@ -157,23 +171,28 @@ def test_export_saa_blocks_hash_drift_and_expired_passport(tmp_path: Path) -> No
 
 
 def test_export_saa_blocks_reject_passport_unless_allow_draft(tmp_path: Path) -> None:
+    strat_py, card_yaml = write_synthetic_strategy_fixture(
+        tmp_path / "fixture", strategy_id="quality_shareholder_return_v2"
+    )
     passport = _write_passport(
         tmp_path / "quality_shareholder_return_v2_passport.json",
+        strat_path=strat_py,
+        card_path=card_yaml,
         verdict="REJECT",
         approved_presets=[],
     )
     with pytest.raises(ValueError, match="must be 'PASS'"):
         export_saa_package(
-            strategy_path=OBJ04_DIR / "strategy.py",
-            card_path=OBJ04_DIR / "card.yaml",
+            strategy_path=strat_py,
+            card_path=card_yaml,
             passport_path=passport,
             output_dir=tmp_path / "blocked",
             preset="standard_20",
         )
 
     res = export_saa_package(
-        strategy_path=OBJ04_DIR / "strategy.py",
-        card_path=OBJ04_DIR / "card.yaml",
+        strategy_path=strat_py,
+        card_path=card_yaml,
         passport_path=passport,
         output_dir=tmp_path / "draft_ok",
         preset="standard_20",
@@ -184,15 +203,25 @@ def test_export_saa_blocks_reject_passport_unless_allow_draft(tmp_path: Path) ->
     assert evidence["pit_contract_verified"] is False
 
 
-def test_cli_export_saa_e2e_and_error_exit(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    passport = _write_passport(tmp_path / "quality_shareholder_return_v2_passport.json", verdict="PASS")
+def test_cli_export_saa_e2e_and_error_exit(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    strat_py, card_yaml = write_synthetic_strategy_fixture(
+        tmp_path / "fixture", strategy_id="quality_shareholder_return_v2"
+    )
+    passport = _write_passport(
+        tmp_path / "quality_shareholder_return_v2_passport.json",
+        strat_path=strat_py,
+        card_path=card_yaml,
+        verdict="PASS",
+    )
     rc = cli_main(
         [
             "export-saa",
             "--strategy",
-            str(OBJ04_DIR / "strategy.py"),
+            str(strat_py),
             "--card",
-            str(OBJ04_DIR / "card.yaml"),
+            str(card_yaml),
             "--passport",
             str(passport),
             "--preset",
@@ -206,15 +235,20 @@ def test_cli_export_saa_e2e_and_error_exit(tmp_path: Path, capsys: pytest.Captur
     assert payload["exported"] is True
     assert payload["strategy_id"] == "quality_shareholder_return_v2"
 
-    # Error exit on hash drift
-    bad_pp = _write_passport(tmp_path / "bad_pp.json", verdict="PASS", logic_sha256="f" * 64)
+    bad_pp = _write_passport(
+        tmp_path / "bad_pp.json",
+        strat_path=strat_py,
+        card_path=card_yaml,
+        verdict="PASS",
+        logic_sha256="f" * 64,
+    )
     rc2 = cli_main(
         [
             "export-saa",
             "--strategy",
-            str(OBJ04_DIR / "strategy.py"),
+            str(strat_py),
             "--card",
-            str(OBJ04_DIR / "card.yaml"),
+            str(card_yaml),
             "--passport",
             str(bad_pp),
             "--preset",

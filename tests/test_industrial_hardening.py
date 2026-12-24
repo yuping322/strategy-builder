@@ -24,6 +24,7 @@ from strategy_builder.qdata_bridge import (
     canonicalize_a_share_symbol,
     load_qdata_market_panel,
 )
+from tests.fixtures import write_synthetic_strategy_fixture
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -93,10 +94,9 @@ def test_qdata_bridge_adj_factor_join_and_warmup_and_column_projection(tmp_path:
         load_qdata_market_panel(None, table_name="missing_table")
 
 
-def test_factor_bridge_direction_locking_and_pit_slicing() -> None:
-    card = load_strategy_card(
-        REPO_ROOT / "research" / "objective_04_quality_shareholder_return" / "card.yaml"
-    )
+def test_factor_bridge_direction_locking_and_pit_slicing(tmp_path: Path) -> None:
+    _, card_yaml = write_synthetic_strategy_fixture(tmp_path / "fx")
+    card = load_strategy_card(card_yaml)
     mf = load_factor_manifest(
         {
             "schema_version": "factor_manifest/1.0",
@@ -157,9 +157,10 @@ def test_eval_bridge_and_cli_doctor_and_validate(tmp_path: Path, capsys: pytest.
     assert rc_doc == 0
     doc_out = json.loads(capsys.readouterr().out)
     assert doc_out["healthy"] is True
-    assert len(doc_out["strategies"]) >= 3
+    assert doc_out["mode"] == "frozen_zero_strategy_infra"
+    assert doc_out["zero_strategy_verified"] is True
+    assert doc_out["strategies"] == []
 
-    rc_val = cli_main(
-        ["validate", "--card", str(REPO_ROOT / "research" / "objective_06_etf_trend_defense" / "card.yaml")]
-    )
+    _, val_card = write_synthetic_strategy_fixture(tmp_path / "val_fx", signal_origin="non_factor")
+    rc_val = cli_main(["validate", "--card", str(val_card)])
     assert rc_val == 0

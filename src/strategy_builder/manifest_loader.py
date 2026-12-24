@@ -182,6 +182,8 @@ def load_factor_manifest(source: str | Path | dict[str, Any]) -> FactorManifest:
 
     factors: dict[str, AdmittedFactorEntry] = {}
     for fid, info in raw_factors.items():
+        if not isinstance(fid, str) or not fid.strip():
+            raise ValueError(f"Manifest factor_id must be a non-empty string, got {fid!r}")
         if not isinstance(info, dict):
             raise ValueError(f"Manifest factor entry {fid!r} must be a dict")
         direction = _parse_direction(info.get("direction", 1), str(fid))

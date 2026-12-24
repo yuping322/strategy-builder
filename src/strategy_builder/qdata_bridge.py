@@ -226,6 +226,7 @@ _NUMERIC_MARKET_COLS: tuple[str, ...] = (
     "volume",
     "amount",
     "adj_factor",
+    "adv20",
 )
 
 
@@ -267,9 +268,16 @@ def load_qdata_table(
     columns: Sequence[str] | None = None,
 ) -> pd.DataFrame:
     """Load a partitioned ZSTD Parquet table from qdata v3.6 with partition/column pruning and strict PIT."""
+    if qdata_root is not None and not isinstance(qdata_root, (str, Path)):
+        raise QDataLakeError(f"Invalid qdata_root={qdata_root!r}; expected str or Path")
     resolved = qdata_root or os.environ.get(ENV_QDATA_ROOT)
     if not resolved:
         raise QDataLakeError(f"qdata root not specified; pass --qdata-root or set {ENV_QDATA_ROOT}")
+    if start_date is not None and end_date is not None:
+        if _to_naive_timestamp(start_date) > _to_naive_timestamp(end_date):
+            raise ValueError(
+                f"start_date ({start_date!r}) must be <= end_date ({end_date!r})"
+            )
     root = Path(resolved)
     target = _resolve_table_dir(root, table_name)
 
@@ -344,6 +352,11 @@ def load_qdata_market_panel(
         raise ValueError(
             f"warmup_calendar_days must be a non-negative integer, got {warmup_calendar_days!r}"
         )
+    if start_date is not None and end_date is not None:
+        if _to_naive_timestamp(start_date) > _to_naive_timestamp(end_date):
+            raise ValueError(
+                f"start_date ({start_date!r}) must be <= end_date ({end_date!r})"
+            )
     fetch_start: pd.Timestamp | None = None
     if start_date is not None:
         req_start = _to_naive_timestamp(start_date)
@@ -380,7 +393,7 @@ def load_qdata_market_panel(
     if df.empty:
         return df.reset_index(drop=True)
 
-    for num_col in ("open", "high", "low", "close", "vwap", "volume", "amount", "adj_factor"):
+    for num_col in _NUMERIC_MARKET_COLS:
         if num_col in df.columns:
             df[num_col] = _coerce_numeric_series(df[num_col])
     if "open" not in df.columns and "close" in df.columns:

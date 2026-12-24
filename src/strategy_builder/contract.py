@@ -83,6 +83,15 @@ class PresetSpec:
             errs.append(
                 f"preset[{self.name}] periodic strategy requires tranche_divisor >= 1"
             )
+        if not isinstance(self.params, dict):
+            errs.append(
+                f"preset[{self.name}] params must be a mapping, got {type(self.params).__name__}"
+            )
+        else:
+            try:
+                _normalize_param_value(self.params)
+            except ValueError as exc:
+                errs.append(f"preset[{self.name}] {exc}")
         return errs
 
 
@@ -128,6 +137,8 @@ class StrategyCard:
             errs.append(f"strategy_id {self.strategy_id!r} contains unsafe path characters")
         if self.family_id is not None and self.family_id != "" and not is_safe_identifier(self.family_id):
             errs.append(f"family_id {self.family_id!r} contains unsafe path characters")
+        if not isinstance(self.version, str) or not self.version.strip():
+            errs.append("version must be a non-empty string")
         if self.track not in ALLOWED_TRACKS:
             errs.append(f"invalid track={self.track!r}; allowed={ALLOWED_TRACKS}")
         if self.rebalance_type not in ALLOWED_REBALANCE_TYPES:
@@ -145,7 +156,11 @@ class StrategyCard:
                 f"invalid signal_semantics={self.signal_semantics!r}; "
                 f"allowed={ALLOWED_SIGNAL_SEMANTICS}"
             )
-        if not self.required_data_feeds or any(not str(f).strip() for f in self.required_data_feeds):
+        if (
+            not self.required_data_feeds
+            or isinstance(self.required_data_feeds, (str, bytes))
+            or any(not isinstance(f, str) or not f.strip() for f in self.required_data_feeds)
+        ):
             errs.append("required_data_feeds must declare at least one non-empty feed")
         for _wname, _wval in (
             ("max_portfolio_weight", self.max_portfolio_weight),
@@ -159,6 +174,19 @@ class StrategyCard:
                 or not (0.0 < float(_wval) <= 1.0)
             ):
                 errs.append(f"{_wname} must be in (0, 1]")
+        if (
+            not isinstance(self.max_single_stock_weight, bool)
+            and not isinstance(self.max_industry_weight, bool)
+            and isinstance(self.max_single_stock_weight, (int, float))
+            and isinstance(self.max_industry_weight, (int, float))
+            and math.isfinite(float(self.max_single_stock_weight))
+            and math.isfinite(float(self.max_industry_weight))
+            and float(self.max_single_stock_weight) > float(self.max_industry_weight) + 1e-12
+        ):
+            errs.append(
+                f"max_single_stock_weight ({self.max_single_stock_weight}) "
+                f"must be <= max_industry_weight ({self.max_industry_weight})"
+            )
         if self.signal_origin not in ALLOWED_SIGNAL_ORIGINS:
             errs.append(
                 f"invalid signal_origin={self.signal_origin!r}; "
@@ -166,13 +194,12 @@ class StrategyCard:
             )
         if self.signal_origin == "factor" and not self.factor_deps:
             errs.append("signal_origin='factor' requires non-empty factor_deps")
-        seen_deps: set[tuple[str, str]] = set()
+        seen_dep_ids: set[str] = set()
         for dep in self.factor_deps:
             errs.extend(dep.validate())
-            key = (dep.factor_id, dep.usage)
-            if key in seen_deps:
+            if dep.factor_id in seen_dep_ids:
                 errs.append(f"duplicate factor_deps entry: {dep.factor_id!r} ({dep.usage})")
-            seen_deps.add(key)
+            seen_dep_ids.add(dep.factor_id)
         if len(self.presets) == 0:
             errs.append("card must define at least 1 preset")
         if len(self.presets) > MAX_PRESETS:
@@ -354,12 +381,21 @@ def load_strategy_card(card_source: str | Path | dict[str, Any]) -> StrategyCard
         feeds = raw_feeds
     else:
         raise ValueError(f"required_data_feeds must be a list/tuple, got {type(raw_feeds).__name__}")
-    sig_def = raw.get("signal_definition") or {}
-    if not isinstance(sig_def, dict):
-        sig_def = {}
-    signal_semantics = str(
-        raw.get("signal_semantics") or sig_def.get("signal_semantics") or "auto"
-    ).strip().lower()
+    raw_sig_def = raw.get("signal_definition")
+    if raw_sig_def is None:
+        sig_def: dict[str, Any] = {}
+    elif isinstance(raw_sig_def, dict):
+        sig_def = raw_sig_def
+    else:
+        raise ValueError(
+            f"signal_definition must be a mapping, got {type(raw_sig_def).__name__}"
+        )
+    raw_sem = (
+        _as_str(raw.get("signal_semantics"), "")
+        or _as_str(sig_def.get("signal_semantics"), "")
+        or "auto"
+    )
+    signal_semantics = raw_sem.strip().lower()
 
     return StrategyCard(
         strategy_id=_as_str(raw.get("strategy_id"), ""),

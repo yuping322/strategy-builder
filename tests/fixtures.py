@@ -166,3 +166,81 @@ def write_synthetic_reference_bundle(bundle_dir: Path, *, dates: pd.DatetimeInde
     }
     (bundle_dir / "bundle_meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     return bundle_dir
+
+
+def write_synthetic_strategy_fixture(
+    root: Path,
+    *,
+    strategy_id: str = "demo_quality_v1",
+    signal_origin: str = "factor",
+    preset_name: str = "standard_20",
+) -> tuple[Path, Path]:
+    """Write a minimal zero-dep synthetic strategy.py and card.yaml inside a temp test directory.
+
+    STRICTLY for unit/integration tests of strategy-builder infrastructure — never production code.
+    """
+    root.mkdir(parents=True, exist_ok=True)
+    strategy_py = root / "strategy.py"
+    strategy_py.write_text(
+        (
+            '"""Synthetic test-only strategy fixture for infrastructure verification."""\n\n'
+            "from __future__ import annotations\n\n"
+            "import numpy as np\n"
+            "import pandas as pd\n\n\n"
+            "def build_weights(ctx):\n"
+            "    df = ctx.market_data.copy()\n"
+            "    if df.empty:\n"
+            "        return pd.DataFrame(columns=['date', 'symbol', 'weight'])\n"
+            "    df['date'] = pd.to_datetime(df['date'])\n"
+            "    if ctx.as_of is not None:\n"
+            "        df = df[df['date'] <= pd.Timestamp(ctx.as_of)]\n"
+            "    if df.empty:\n"
+            "        return pd.DataFrame(columns=['date', 'symbol', 'weight'])\n"
+            "    top_k = int(ctx.preset_params.get('top_k', 5))\n"
+            "    rows = []\n"
+            "    for dt, grp in df.groupby('date', sort=True):\n"
+            "        elig = grp[~grp.get('is_suspended', pd.Series(False, index=grp.index)).astype(bool)]\n"
+            "        elig = elig[np.isfinite(pd.to_numeric(elig['close'], errors='coerce'))]\n"
+            "        picked = elig.sort_values('symbol').head(max(1, top_k))\n"
+            "        if picked.empty:\n"
+            "            continue\n"
+            "        w = 1.0 / float(len(picked))\n"
+            "        for sym in picked['symbol']:\n"
+            "            rows.append({'date': dt, 'symbol': str(sym), 'weight': w})\n"
+            "    return pd.DataFrame(rows, columns=['date', 'symbol', 'weight'])\n"
+        ),
+        encoding="utf-8",
+    )
+
+    factor_block = ""
+    if signal_origin == "factor":
+        factor_block = (
+            "factor_deps:\n"
+            "  - factor_id: fc_quality_stability_60d\n"
+            "    usage: primary\n"
+            "  - factor_id: fc_crowding_vol_gate_20d\n"
+            "    usage: gate\n"
+        )
+    card_yaml = root / "card.yaml"
+    card_yaml.write_text(
+        (
+            f"strategy_id: {strategy_id}\n"
+            f"family_id: {strategy_id}_family\n"
+            "version: '1.0.0'\n"
+            "track: low_freq\n"
+            "rebalance_type: periodic\n"
+            "execution_timing: t_close_to_t1_vwap\n"
+            "required_data_feeds:\n"
+            "  - fulla_daily\n"
+            "max_portfolio_weight: 0.25\n"
+            f"signal_origin: {signal_origin}\n"
+            f"{factor_block}"
+            "presets:\n"
+            f"  {preset_name}:\n"
+            "    tranche_divisor: 2\n"
+            "    params:\n"
+            "      top_k: 5\n"
+        ),
+        encoding="utf-8",
+    )
+    return strategy_py, card_yaml

@@ -52,6 +52,14 @@ def build_strategy_eval_command(
         raise ValueError(
             f"Unsupported ortho_scope={ortho_scope!r}; expected one of {ALLOWED_ORTHO_SCOPES}"
         )
+    for _arg_name, _arg_val in (
+        ("entrypoint", entrypoint),
+        ("start_date", start_date),
+        ("end_date", end_date),
+        ("benchmark", benchmark),
+    ):
+        if _arg_val is not None and (not isinstance(_arg_val, str) or not _arg_val.strip()):
+            raise ValueError(f"{_arg_name} must be a non-empty string, got {_arg_val!r}")
 
     cmd = [sys.executable, "-m", "strategy_evaluation.cli", "check"]
     if entrypoint:

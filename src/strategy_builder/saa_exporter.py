@@ -51,6 +51,9 @@ FORBIDDEN_FRAMEWORK_MODULES: frozenset[str] = frozenset(
         "akshare",
         "tushare",
         "importlib",
+        "builtins",
+        "runpy",
+        "zipimport",
     }
 )
 
@@ -271,7 +274,9 @@ def _build_evidence_payload(
 ) -> dict[str, Any]:
     preset_res = _get_preset_result(passport, preset_obj.name)
     raw_verdict = passport.get("verdict")
-    verdict = "REJECT" if raw_verdict is None else str(raw_verdict)
+    if raw_verdict is not None and not isinstance(raw_verdict, str):
+        raise ValueError(f"Passport verdict must be a string, got {type(raw_verdict).__name__}")
+    verdict = "REJECT" if raw_verdict is None else raw_verdict
     return {
         "schema_version": "1.0",
         "strategy_id": card.strategy_id,
@@ -374,9 +379,9 @@ def _render_saa_strategy_module(
         header
         + body.rstrip()
         + "\n\n"
-        + f'SAA_STRATEGY_ID = "{card.strategy_id}"\n'
-        + f'SAA_APPROVED_PRESET = "{preset_obj.name}"\n'
-        + f'SAA_LOGIC_SHA256 = "{logic_sha256}"\n'
+        + f"SAA_STRATEGY_ID = {json.dumps(card.strategy_id)}\n"
+        + f"SAA_APPROVED_PRESET = {json.dumps(preset_obj.name)}\n"
+        + f"SAA_LOGIC_SHA256 = {json.dumps(logic_sha256)}\n"
     )
 
 
@@ -391,19 +396,18 @@ def _render_saa_profile_stub(*, card: StrategyCard, preset_obj: PresetSpec) -> s
         '"""\n\n'
         "from __future__ import annotations\n\n"
         f"from {pkg_name} import register_profile\n\n"
-        f'@register_profile("{profile_id}")\n'
+        f"@register_profile({json.dumps(profile_id)})\n"
         "def build_profile() -> dict:\n"
         "    return {\n"
-        f'        "profile_id": "{profile_id}",\n'
-        f'        "strategy_id": "{card.strategy_id}",\n'
-        f'        "track": "{card.track}",\n'
-        f'        "preset": "{preset_obj.name}",\n'
+        f'        "profile_id": {json.dumps(profile_id)},\n'
+        f'        "strategy_id": {json.dumps(card.strategy_id)},\n'
+        f'        "track": {json.dumps(card.track)},\n'
+        f'        "preset": {json.dumps(preset_obj.name)},\n'
         f'        "tranche_divisor": {preset_obj.tranche_divisor or 1},\n'
-        f'        "rebalance_type": "{card.rebalance_type}",\n'
-        f'        "execution_timing": "{card.execution_timing}",\n'
+        f'        "rebalance_type": {json.dumps(card.rebalance_type)},\n'
+        f'        "execution_timing": {json.dumps(card.execution_timing)},\n'
         f'        "preset_params": {params_py},\n'
-        '        "evidence_path": '
-        f'"docs/evidence/admissions/{card.strategy_id}.json",\n'
+        f'        "evidence_path": {json.dumps(f"docs/evidence/admissions/{card.strategy_id}.json")},\n'
         "    }\n"
     )
 
@@ -423,6 +427,8 @@ def export_saa_package(
     now_utc: datetime | None = None,
 ) -> SaaExportResult:
     """Export a strategy-builder strategy into a compliant 3-file SAA handover bundle."""
+    if not isinstance(data_window, str) or not isinstance(trial_ledger_hash, str):
+        raise ValueError("data_window and trial_ledger_hash must be strings")
     strat_file = Path(strategy_path)
     source_code = strat_file.read_text(encoding="utf-8-sig")
 
@@ -503,26 +509,26 @@ def export_saa_package(
             )
         passport_sha = passport.get("logic_sha256")
         if verify_hash:
-            if not passport_sha:
+            if not isinstance(passport_sha, str) or not passport_sha.strip():
                 raise ValueError(
-                    "Refusing SAA export: passport missing required logic_sha256. Re-run strategy-eval check."
+                    "Refusing SAA export: passport missing required logic_sha256 (must be non-empty str). Re-run strategy-eval check."
                 )
             accepted_shas = {computed_logic_sha}
             if legacy_v032_sha is not None:
                 accepted_shas.add(legacy_v032_sha)
-            if str(passport_sha) not in accepted_shas:
+            if passport_sha not in accepted_shas:
                 raise ValueError(
                     f"Hash drift detected: live strategy+card logic_sha256={computed_logic_sha} "
                     f"does not match passport logic_sha256={passport_sha}. Re-run strategy-eval check."
                 )
-            computed_logic_sha = str(passport_sha)
+            computed_logic_sha = passport_sha
         expires_at = passport.get("expires_at")
         if verify_expiry:
-            if not expires_at:
+            if not isinstance(expires_at, str) or not expires_at.strip():
                 raise ValueError(
-                    "Refusing SAA export: passport missing required expires_at. Re-run strategy-eval check."
+                    "Refusing SAA export: passport missing required expires_at (must be non-empty str). Re-run strategy-eval check."
                 )
-            exp_dt = _parse_iso_utc(str(expires_at))
+            exp_dt = _parse_iso_utc(expires_at)
             if now > exp_dt:
                 raise ValueError(
                     f"Passport expired at {expires_at} (current UTC={now.isoformat()}). Re-run strategy-eval check."
@@ -545,7 +551,13 @@ def export_saa_package(
                     f"Refusing SAA export: passport preset_results[{preset_obj.name!r}].passed is not True"
                 )
     preset_res = _get_preset_result(passport, preset_obj.name)
-    weights_sha256 = preset_res.get("weights_sha256")
+    raw_weights_sha = preset_res.get("weights_sha256")
+    if raw_weights_sha is not None and not isinstance(raw_weights_sha, str):
+        raise ValueError(
+            f"Passport preset_results[{preset_obj.name!r}].weights_sha256 must be str or null, "
+            f"got {type(raw_weights_sha).__name__}"
+        )
+    weights_sha256: str | None = raw_weights_sha
     reviewed_at = now.isoformat()
 
     out_root = Path(output_dir)

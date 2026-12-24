@@ -1,3 +1,10 @@
+## v2.4.0 (2026-12-24) — Frozen Zero-Strategy Infrastructure
+
+- **Zero-Strategy Freeze**: Removed all in-repo research strategies (`research/objective_04_*`, `research/objective_06_*`, `research/objective_11_*`), strategy templates (`templates/`), and strategy scaffolding/batch scripts (`scripts/scaffold_strategy.py`, `scripts/run_colab_hub_task.py`, `scripts/check_research_projects.py`, `scripts/check_research_invariants.py`).
+- **SAA Extension Package Handover**: Locked repository scope to pure factor-to-strategy infrastructure (`src/strategy_builder/`) and SAA extension package export (`extensions/src/short_alpha_admission_extensions/`).
+- **Automated Freeze Enforcement**: Added `scripts/check_infra_redlines.py`, updated `scripts/check_docs.py` and `strategy-builder doctor` (`mode: "frozen_zero_strategy_infra"`, `zero_strategy_verified: true`) to fail closed if any strategy directory is reintroduced.
+- **Includes R38 Hardening**: Retains all 38 rounds of v2.3.1 framework audit fixes across `contract.py`, `manifest_loader.py`, `factor_bridge.py`, `qdata_bridge.py`, `primitives.py`, `weight_exporter.py`, `eval_bridge.py`, `saa_exporter.py`, and `cli.py`.
+
 # Changelog
 
 ## v2.2.0 (2026-12-22) — Industrial-Grade Hardening

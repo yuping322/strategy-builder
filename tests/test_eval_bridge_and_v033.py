@@ -40,7 +40,7 @@ from strategy_builder.saa_exporter import (
 
 def test_build_strategy_eval_command_entrypoint_and_benchmark(tmp_path: Path) -> None:
     cmd = build_strategy_eval_command(
-        entrypoint="research.objective_04.strategy:build_weights",
+        entrypoint="saa_ext_demo.strategy:build_weights",
         card_path=tmp_path / "card.yaml",
         qdata_root=tmp_path / "qdata",
         start_date="2022-01-01",
