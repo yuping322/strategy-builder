@@ -17,7 +17,7 @@ dependencies = [
 
 [project.optional-dependencies]
 quant-core = [
-    "quant-core==1.0.1",
+    "quant-core==1.0.2",
 ]
 factors = [
     "factor-compute",
