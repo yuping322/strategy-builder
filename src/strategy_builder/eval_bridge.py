@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from strategy_builder.qdata_bridge import resolve_qdata_root
+
 
 @dataclass(frozen=True)
 class EvalRunResult:
@@ -46,8 +48,14 @@ def build_strategy_eval_command(
     """Construct exact CLI arguments for `strategy-evaluation` v0.3.3 `check`."""
     if bool(entrypoint) == bool(signals_path):
         raise ValueError("Specify exactly one of entrypoint or signals_path")
-    if bool(qdata_root) == bool(market_data_path):
-        raise ValueError("Specify exactly one of qdata_root or market_data_path")
+    if qdata_root and market_data_path:
+        raise ValueError("Specify only one of qdata_root or market_data_path")
+    if not qdata_root and not market_data_path:
+        qdata_root = resolve_qdata_root()
+    if not qdata_root and not market_data_path:
+        raise ValueError(
+            "Specify qdata_root or market_data_path (or set QDATA_ROOT / QDATA_MARKET_DATA_DIR)"
+        )
     if ortho_scope not in ALLOWED_ORTHO_SCOPES:
         raise ValueError(
             f"Unsupported ortho_scope={ortho_scope!r}; expected one of {ALLOWED_ORTHO_SCOPES}"

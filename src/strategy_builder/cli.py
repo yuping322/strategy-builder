@@ -7,7 +7,6 @@ import importlib
 import importlib.util
 import json
 import math
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -17,10 +16,10 @@ from strategy_builder.contract import StrategyContext, load_strategy_card
 from strategy_builder.eval_bridge import run_strategy_eval_check
 from strategy_builder.manifest_loader import load_factor_manifest, validate_card_against_manifest
 from strategy_builder.qdata_bridge import (
-    ENV_QDATA_ROOT,
     QDataLakeError,
     _resolve_table_dir,
     load_qdata_market_panel,
+    resolve_qdata_root,
 )
 from strategy_builder.saa_exporter import export_saa_package
 from strategy_builder.weight_exporter import export_target_weights
@@ -42,7 +41,8 @@ def _load_callable(spec: str) -> Any:
 
 def run_doctor(*, repo_root: Path, qdata_root: str | None = None) -> dict[str, object]:
     """Run environment, data-lake, and zero-strategy frozen-infrastructure health diagnostics."""
-    resolved_qdata = qdata_root or os.environ.get(ENV_QDATA_ROOT)
+    resolved_qdata_path = resolve_qdata_root(qdata_root)
+    resolved_qdata = str(resolved_qdata_path) if resolved_qdata_path else None
     qdata_info: dict[str, object] = {"configured": bool(resolved_qdata), "root": resolved_qdata}
     ok = True
     if resolved_qdata:
@@ -101,7 +101,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_build.add_argument("--entrypoint", required=True)
     p_build.add_argument("--card", required=True)
-    p_build.add_argument("--qdata-root", required=True)
+    p_build_src = p_build.add_mutually_exclusive_group(required=False)
+    p_build_src.add_argument(
+        "--qdata-root",
+        default=None,
+        help="Default qdata lake root (defaults to QDATA_ROOT / QDATA_MARKET_DATA_DIR).",
+    )
+    p_build_src.add_argument(
+        "--market-data",
+        default=None,
+        help="Optional fallback flat Parquet/CSV market panel path.",
+    )
     p_build.add_argument("--table", default="stock_daily")
     p_build.add_argument("--start-date", default=None)
     p_build.add_argument("--end-date", default=None)
@@ -112,7 +122,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_sub = sub.add_parser("submit", help="Submit strategy entrypoint to strategy-evaluation check.")
     p_sub.add_argument("--entrypoint", required=True)
     p_sub.add_argument("--card", required=True)
-    p_sub.add_argument("--qdata-root", required=True)
+    p_sub_src = p_sub.add_mutually_exclusive_group(required=False)
+    p_sub_src.add_argument(
+        "--qdata-root",
+        default=None,
+        help="Default qdata lake root (defaults to QDATA_ROOT / QDATA_MARKET_DATA_DIR).",
+    )
+    p_sub_src.add_argument(
+        "--market-data",
+        default=None,
+        help="Optional fallback flat Parquet/CSV market panel path.",
+    )
     p_sub.add_argument("--start-date", default=None)
     p_sub.add_argument("--end-date", default=None)
     p_sub.add_argument(
@@ -189,13 +209,19 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps({"valid": False, "errors": errs}, ensure_ascii=False), file=sys.stderr)
                 return 2
             preset = card.get_preset(args.preset)
-            panel = load_qdata_market_panel(
-                args.qdata_root,
-                table_name=args.table,
-                start_date=args.start_date,
-                end_date=args.end_date,
-                apply_adj_factor=not args.no_adj_factor,
-            )
+            if args.market_data:
+                import pandas as pd
+
+                mp = Path(args.market_data)
+                panel = pd.read_parquet(mp) if mp.suffix.lower() == ".parquet" else pd.read_csv(mp)
+            else:
+                panel = load_qdata_market_panel(
+                    args.qdata_root,
+                    table_name=args.table,
+                    start_date=args.start_date,
+                    end_date=args.end_date,
+                    apply_adj_factor=not args.no_adj_factor,
+                )
             builder = _load_callable(args.entrypoint)
             ctx = StrategyContext(
                 market_data=panel,
@@ -237,6 +263,7 @@ def main(argv: list[str] | None = None) -> int:
                 entrypoint=args.entrypoint,
                 card_path=args.card,
                 qdata_root=args.qdata_root,
+                market_data_path=args.market_data,
                 start_date=args.start_date,
                 end_date=args.end_date,
                 benchmark=args.benchmark,

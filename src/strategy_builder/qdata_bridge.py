@@ -11,6 +11,20 @@ import numpy as np
 import pandas as pd
 
 ENV_QDATA_ROOT = "QDATA_ROOT"
+ENV_QDATA_MARKET_DATA_DIR = "QDATA_MARKET_DATA_DIR"
+
+
+def resolve_qdata_root(qdata_root: str | Path | None = None) -> Path | None:
+    """Resolve qdata root from explicit path, QDATA_ROOT, or QDATA_MARKET_DATA_DIR."""
+    if qdata_root is not None:
+        if not isinstance(qdata_root, (str, Path)):
+            raise QDataLakeError(f"Invalid qdata_root={qdata_root!r}; expected str or Path")
+        raw = str(qdata_root).strip()
+        return Path(raw) if raw else None
+    env_val = os.environ.get(ENV_QDATA_ROOT) or os.environ.get(ENV_QDATA_MARKET_DATA_DIR)
+    if env_val and env_val.strip():
+        return Path(env_val.strip())
+    return None
 LAKE_SUBDIRS = ("", "daily", "quarterly", "meta", "event", "macro")
 _SYMBOL_COL_CANDIDATES = ("symbol", "ts_code", "stock_code", "etf_code", "index_code")
 _YM_RE = re.compile(r"(?:^|[^0-9])(19\d{2}|20\d{2})[_-](0[1-9]|1[0-2])(?:[^0-9]|$)")
@@ -268,11 +282,12 @@ def load_qdata_table(
     columns: Sequence[str] | None = None,
 ) -> pd.DataFrame:
     """Load a partitioned ZSTD Parquet table from qdata v3.6 with partition/column pruning and strict PIT."""
-    if qdata_root is not None and not isinstance(qdata_root, (str, Path)):
-        raise QDataLakeError(f"Invalid qdata_root={qdata_root!r}; expected str or Path")
-    resolved = qdata_root or os.environ.get(ENV_QDATA_ROOT)
+    resolved = resolve_qdata_root(qdata_root)
     if not resolved:
-        raise QDataLakeError(f"qdata root not specified; pass --qdata-root or set {ENV_QDATA_ROOT}")
+        raise QDataLakeError(
+            f"qdata root not specified; pass --qdata-root or set "
+            f"{ENV_QDATA_ROOT} / {ENV_QDATA_MARKET_DATA_DIR}"
+        )
     if start_date is not None and end_date is not None:
         if _to_naive_timestamp(start_date) > _to_naive_timestamp(end_date):
             raise ValueError(
