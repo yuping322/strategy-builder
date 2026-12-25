@@ -122,6 +122,8 @@ def test_export_saa_pass_generates_compliant_three_file_bundle(tmp_path: Path) -
 
     profile_code = res.profile_module_path.read_text(encoding="utf-8")
     ast.parse(profile_code)
+    assert "from short_alpha_admission_extensions.profile_registry import register_profile" in profile_code
+    assert "from short_alpha_admission.config import register_profile" not in profile_code
     assert '@register_profile("quality_shareholder_return_v2_standard_20")' in profile_code
 
     evidence = json.loads(res.evidence_json_path.read_text(encoding="utf-8"))

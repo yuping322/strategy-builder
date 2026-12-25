@@ -388,7 +388,7 @@ def _render_saa_strategy_module(
 def _render_saa_profile_stub(*, card: StrategyCard, preset_obj: PresetSpec) -> str:
     profile_id = f"{card.strategy_id}_{preset_obj.name}"
     params_py = pprint.pformat(dict(preset_obj.params), indent=4, width=100, sort_dicts=True)
-    pkg_name = "short_alpha_admission" + ".config"
+    pkg_name = "short_alpha_admission_extensions" + ".profile_registry"
     return (
         f'"""SAA extension profile stub for {card.strategy_id} ({preset_obj.name}).\n\n'
         "Drop into extensions/src/short_alpha_admission_extensions/profiles/.\n"
