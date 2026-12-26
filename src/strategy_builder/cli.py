@@ -18,6 +18,7 @@ from strategy_builder.manifest_loader import load_factor_manifest, validate_card
 from strategy_builder.qdata_bridge import (
     QDataLakeError,
     _resolve_table_dir,
+    load_flat_market_panel,
     load_qdata_market_panel,
     resolve_qdata_root,
 )
@@ -210,10 +211,11 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
             preset = card.get_preset(args.preset)
             if args.market_data:
-                import pandas as pd
-
-                mp = Path(args.market_data)
-                panel = pd.read_parquet(mp) if mp.suffix.lower() == ".parquet" else pd.read_csv(mp)
+                panel = load_flat_market_panel(
+                    args.market_data,
+                    start_date=args.start_date,
+                    end_date=args.end_date,
+                )
             else:
                 panel = load_qdata_market_panel(
                     args.qdata_root,
@@ -223,9 +225,14 @@ def main(argv: list[str] | None = None) -> int:
                     apply_adj_factor=not args.no_adj_factor,
                 )
             builder = _load_callable(args.entrypoint)
+            as_of_ts = (
+                panel["date"].max()
+                if (not panel.empty and "date" in panel.columns and panel["date"].notna().any())
+                else None
+            )
             ctx = StrategyContext(
                 market_data=panel,
-                as_of=panel["date"].max() if not panel.empty else None,
+                as_of=as_of_ts,
                 preset_params=dict(preset.params),
                 card=card,
                 seed=0,

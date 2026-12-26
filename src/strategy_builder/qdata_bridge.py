@@ -21,9 +21,10 @@ def resolve_qdata_root(qdata_root: str | Path | None = None) -> Path | None:
             raise QDataLakeError(f"Invalid qdata_root={qdata_root!r}; expected str or Path")
         raw = str(qdata_root).strip()
         return Path(raw) if raw else None
-    env_val = os.environ.get(ENV_QDATA_ROOT) or os.environ.get(ENV_QDATA_MARKET_DATA_DIR)
-    if env_val and env_val.strip():
-        return Path(env_val.strip())
+    for env_key in (ENV_QDATA_ROOT, ENV_QDATA_MARKET_DATA_DIR):
+        env_val = os.environ.get(env_key)
+        if env_val and env_val.strip():
+            return Path(env_val.strip())
     return None
 LAKE_SUBDIRS = ("", "daily", "quarterly", "meta", "event", "macro")
 _SYMBOL_COL_CANDIDATES = ("symbol", "ts_code", "stock_code", "etf_code", "index_code")
@@ -521,3 +522,37 @@ def load_qdata_market_panel(
                 df[col] = df[col].astype(np.float32)
 
     return df
+
+
+def load_flat_market_panel(
+    market_data_path: str | Path,
+    *,
+    start_date: str | pd.Timestamp | None = None,
+    end_date: str | pd.Timestamp | None = None,
+    as_of: str | pd.Timestamp | None = None,
+) -> pd.DataFrame:
+    """Load a flat Parquet/CSV fallback market panel with standardized dates, symbols, numerics, and window filtering."""
+    if start_date is not None and end_date is not None:
+        if _to_naive_timestamp(start_date) > _to_naive_timestamp(end_date):
+            raise ValueError(
+                f"start_date ({start_date!r}) must be <= end_date ({end_date!r})"
+            )
+    mp = Path(market_data_path)
+    if not mp.is_file():
+        raise FileNotFoundError(f"Market data file not found: {mp}")
+    df = pd.read_parquet(mp) if mp.suffix.lower() == ".parquet" else pd.read_csv(mp)
+    df = _standardize_partition_cols(df)
+    for num_col in _NUMERIC_MARKET_COLS:
+        if num_col in df.columns:
+            df[num_col] = _coerce_numeric_series(df[num_col])
+    if "date" in df.columns:
+        df = df[df["date"].notna()]
+        if start_date is not None:
+            df = df[df["date"] >= _to_naive_timestamp(start_date)]
+        if end_date is not None:
+            df = df[df["date"] <= _to_naive_timestamp(end_date)]
+        if as_of is not None:
+            df = df[df["date"] <= _to_naive_timestamp(as_of)]
+    if "symbol" in df.columns:
+        df = df[df["symbol"].astype(str).str.strip() != ""]
+    return df.reset_index(drop=True)
