@@ -14,7 +14,7 @@ extension and admission-evidence rules:
 Industrial-grade gates enforced on every production export:
 - AST zero-external-dependency gate (pre- and post-render).
 - Passport verdict == 'PASS' and preset in approved_presets.
-- Strict logic_sha256 parity against `strategy-evaluation` v0.3.2 canonical CARD+AST hash
+- Strict logic_sha256 parity against `strategy-evaluation` v0.3.5 canonical CARD+AST hash
   (prevents editing strategy.py or card.yaml after obtaining a PASS passport).
 - Passport expiration check (`expires_at >= now_utc`).
 """
@@ -158,9 +158,9 @@ def _strip_docstrings(tree: ast.AST) -> ast.AST:
 
 
 def _card_to_canonical_dict(
-    card: StrategyCard, *, include_signal_semantics: bool = True
+    card: StrategyCard, *, include_signal_semantics: bool = True, legacy_v033: bool = False
 ) -> dict[str, Any]:
-    """Canonical StrategyCard JSON dict matching strategy-evaluation v0.3.3 (and v0.3.2 legacy)."""
+    """Match the evaluator's canonical card, retaining both legacy layouts."""
     payload: dict[str, Any] = {
         "strategy_id": card.strategy_id,
         "family_id": card.effective_family_id,
@@ -188,6 +188,19 @@ def _card_to_canonical_dict(
     }
     if include_signal_semantics:
         payload["signal_semantics"] = card.signal_semantics
+        if not legacy_v033:
+            payload.update(
+                hold_days=card.hold_days,
+                benchmark=card.benchmark,
+                qualified_functions=list(card.qualified_functions),
+                implementation_form=card.implementation_form,
+                max_gross_capacity_cny=(
+                    round(card.max_gross_capacity_cny, 2)
+                    if card.max_gross_capacity_cny is not None else None
+                ),
+                style_groups=sorted(card.style_groups),
+                approved_horizons=list(card.approved_horizons),
+            )
     return payload
 
 
@@ -197,11 +210,14 @@ def compute_logic_sha256_from_source(
     *,
     entrypoint_name: str = "build_weights",
     include_signal_semantics: bool = True,
+    legacy_v033: bool = False,
 ) -> str:
-    """Compute AST-normalized logic_sha256 matching strategy-evaluation v0.3.3 (or v0.3.2 when include_signal_semantics=False)."""
+    """Compute the v0.3.5 digest by default, v0.3.2 when signal semantics are omitted."""
     h = hashlib.sha256()
     card_bytes = json.dumps(
-        _card_to_canonical_dict(card, include_signal_semantics=include_signal_semantics),
+        _card_to_canonical_dict(
+            card, include_signal_semantics=include_signal_semantics, legacy_v033=legacy_v033
+        ),
         sort_keys=True,
         separators=(",", ":"),
         allow_nan=False,
@@ -385,20 +401,38 @@ def _render_saa_strategy_module(
     )
 
 
-def _render_saa_profile_stub(*, card: StrategyCard, preset_obj: PresetSpec) -> str:
+def _entry_model(card: StrategyCard) -> str:
+    models = {"t_close_to_t1_open": "next_open", "t_close_to_t1_vwap": "next_vwap"}
+    if card.execution_timing not in models:
+        raise ValueError(f"No SAA daily execution model for {card.execution_timing!r}")
+    return models[card.execution_timing]
+
+
+def _render_saa_profile_stub(
+    *, card: StrategyCard, preset_obj: PresetSpec, evidence_sha256: str = "", draft: bool = False
+) -> str:
     profile_id = f"{card.strategy_id}_{preset_obj.name}"
     params_py = pprint.pformat(dict(preset_obj.params), indent=4, width=100, sort_dicts=True)
     pkg_name = "short_alpha_admission_extensions" + ".profile_registry"
+    source = ', source="strategy-builder"' if evidence_sha256 else ""
+    decorator = "" if draft else f"@register_profile({json.dumps(profile_id)}{source})\n"
+    allocation = {
+        "strategy_id": card.strategy_id, "version": card.version,
+        "family_id": card.effective_family_id, "allocation": 0.0, "observe_when_zero": True,
+    }
     return (
-        f'"""SAA extension profile stub for {card.strategy_id} ({preset_obj.name}).\n\n'
+        f'"""SAA observation profile for {card.strategy_id} ({preset_obj.name}).\n\n'
         "Drop into extensions/src/short_alpha_admission_extensions/profiles/.\n"
         "Never append ad-hoc strategies directly into central config.py.\n"
         '"""\n\n'
         "from __future__ import annotations\n\n"
         f"from {pkg_name} import register_profile\n\n"
-        f"@register_profile({json.dumps(profile_id)})\n"
-        "def build_profile() -> dict:\n"
+        f"{decorator}"
+        "def build_profile(project_root=None) -> dict:\n"
         "    return {\n"
+        f'        "strategies": [{allocation!r}],\n'
+        f'        "execution": {{"default_entry": "{_entry_model(card)}"}},\n'
+        f'        "evidence_sha256": {json.dumps(evidence_sha256)},\n'
         f'        "profile_id": {json.dumps(profile_id)},\n'
         f'        "strategy_id": {json.dumps(card.strategy_id)},\n'
         f'        "track": {json.dumps(card.track)},\n'
@@ -448,15 +482,13 @@ def export_saa_package(
             "non-keyword Python identifier for an importable SAA module filename"
         )
 
-    # 3. Compute live canonical logic_sha256 (v0.3.3 default + v0.3.2 legacy fallback when signal_semantics=='auto')
-    computed_logic_sha = compute_logic_sha256_from_source(
-        source_code, card, include_signal_semantics=True
-    )
-    legacy_v032_sha = (
-        compute_logic_sha256_from_source(source_code, card, include_signal_semantics=False)
-        if card.signal_semantics == "auto"
-        else None
-    )
+    # Legacy digests never covered the v0.3.5 fields. Do not let them authorize
+    # a card carrying explicit new parameters (including nested hold periods).
+    computed_logic_sha = compute_logic_sha256_from_source(source_code, card)
+    legacy_allowed = not {
+        "hold_days", "benchmark", "qualified_functions", "implementation_form",
+        "max_gross_capacity_cny", "style_groups", "approved_horizons",
+    }.intersection(card.raw) and card.hold_days == 1 and not card.benchmark
 
     # 4. Load & verify strategy-evaluation Passport
     passport = json.loads(Path(passport_path).read_text(encoding="utf-8-sig"))
@@ -464,6 +496,8 @@ def export_saa_package(
         raise ValueError(f"Passport JSON root must be an object, got {type(passport).__name__}")
     passport_sid = passport.get("strategy_id")
     if not allow_draft:
+        if passport.get("schema_version", "strategy_passport/1.0") != "strategy_passport/1.0" or passport.get("mode", "entrypoint") != "entrypoint":
+            raise ValueError("SAA export requires an entrypoint strategy passport")
         if not passport_sid or passport_sid != card.strategy_id:
             raise ValueError(
                 f"Passport strategy_id={passport_sid!r} does not match card.strategy_id={card.strategy_id!r}"
@@ -514,8 +548,12 @@ def export_saa_package(
                     "Refusing SAA export: passport missing required logic_sha256 (must be non-empty str). Re-run strategy-eval check."
                 )
             accepted_shas = {computed_logic_sha}
-            if legacy_v032_sha is not None:
-                accepted_shas.add(legacy_v032_sha)
+            if legacy_allowed and passport_sha != computed_logic_sha:
+                accepted_shas.add(compute_logic_sha256_from_source(source_code, card, legacy_v033=True))
+                if card.signal_semantics == "auto":
+                    accepted_shas.add(compute_logic_sha256_from_source(
+                        source_code, card, include_signal_semantics=False
+                    ))
             if passport_sha not in accepted_shas:
                 raise ValueError(
                     f"Hash drift detected: live strategy+card logic_sha256={computed_logic_sha} "
@@ -604,15 +642,43 @@ def export_saa_package(
         trial_ledger_hash=trial_ledger_hash,
         reviewed_at=reviewed_at,
     )
-    rendered_profile = _render_saa_profile_stub(card=card, preset_obj=preset_obj)
-    try:
-        ast.parse(rendered_profile, filename=str(profile_out))
-    except SyntaxError as exc:
-        raise RuntimeError(f"Rendered SAA profile failed AST gate: {exc}") from exc
+    # The evidence JSON is also the SAA runtime card (JSON is a YAML subset).
+    # Pin the emitted bytes, not just the original entrypoint function.
+    daily_aliases = {"daily_ohlcv", "fulla_daily", "stock_daily"}
+    feeds = ["stock_daily", *sorted(set(card.required_data_feeds) - daily_aliases)]
+    evidence_payload.update(
+        version=card.version,
+        strategy_card=_card_to_canonical_dict(card),
+        signal_definition={"hold_days": card.hold_days},
+        execution={"entry_model": _entry_model(card)},
+        admission={"requested_role": "Window"},
+        risk_budget={
+            "max_portfolio_weight": card.max_portfolio_weight,
+            "max_single_name_weight": card.max_single_stock_weight,
+            "max_industry_weight": card.max_industry_weight,
+        },
+        data={"sources": [
+            {"logical_name": feed, "known_at": "T_close" if feed == "stock_daily" else "T_after_close"}
+            for feed in feeds
+        ]},
+        module_sha256=hashlib.sha256(rendered_strat.encode("utf-8")).hexdigest(),
+    )
+    draft = allow_draft or not verify_hash or not verify_expiry
+    if draft:
+        evidence_payload["admission_status"] = "DRAFT_NOT_ADMITTED"
+        evidence_payload["pit_contract_verified"] = False
     rendered_evidence = (
         json.dumps(_sanitize_json_value(evidence_payload), ensure_ascii=False, indent=2, allow_nan=False)
         + "\n"
     )
+    rendered_profile = _render_saa_profile_stub(
+        card=card, preset_obj=preset_obj, draft=draft,
+        evidence_sha256=hashlib.sha256(rendered_evidence.encode("utf-8")).hexdigest(),
+    )
+    try:
+        ast.parse(rendered_profile, filename=str(profile_out))
+    except SyntaxError as exc:
+        raise RuntimeError(f"Rendered SAA profile failed AST gate: {exc}") from exc
     _atomic_write_text(strat_out, rendered_strat)
     _atomic_write_text(profile_out, rendered_profile)
     _atomic_write_text(evidence_out, rendered_evidence)

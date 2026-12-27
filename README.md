@@ -48,6 +48,10 @@ strategy-builder export-saa \
   --output-dir path/to/short-alpha-admission
 ```
 
+导出会核对评估器 v0.3.5 的策略卡字段、入口逻辑、获准预设和有效期。早期凭证只适用于不依赖新增字段的旧卡。请把策略模块、配置和证据 JSON 一起部署，JSON 放在 SAA 项目根目录下的 `docs/evidence/admissions/`。旧版导出包需要重新导出。
+
+日线接入支持次日开盘和次日 VWAP。配置初始权重为零，只用于观察。正式分配仍走组合审批。草稿及关闭校验的导出不会注册。部署后可用 `ConfigCatalog.run_config` 和 `resolve_registry` 检查配置与策略。
+
 ## qdata v2
 
 在项目环境执行 `python -m pip install -r requirements-qdata.txt`，安装与 `routine-lake-v2-r1` 一致的固定版本。

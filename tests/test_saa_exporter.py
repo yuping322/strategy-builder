@@ -124,7 +124,7 @@ def test_export_saa_pass_generates_compliant_three_file_bundle(tmp_path: Path) -
     ast.parse(profile_code)
     assert "from short_alpha_admission_extensions.profile_registry import register_profile" in profile_code
     assert "from short_alpha_admission.config import register_profile" not in profile_code
-    assert '@register_profile("quality_shareholder_return_v2_standard_20")' in profile_code
+    assert '@register_profile("quality_shareholder_return_v2_standard_20", source="strategy-builder")' in profile_code
 
     evidence = json.loads(res.evidence_json_path.read_text(encoding="utf-8"))
     assert evidence["schema_version"] == "1.0"
@@ -203,6 +203,52 @@ def test_export_saa_blocks_reject_passport_unless_allow_draft(tmp_path: Path) ->
     evidence = json.loads(res.evidence_json_path.read_text(encoding="utf-8"))
     assert evidence["admission_status"] == "DRAFT_NOT_ADMITTED"
     assert evidence["pit_contract_verified"] is False
+    assert "@register_profile(" not in res.profile_module_path.read_text()
+
+
+def test_export_current_evaluator_card_and_refuse_mutations(tmp_path: Path) -> None:
+    import runpy
+
+    import yaml
+
+    src, path = write_synthetic_strategy_fixture(tmp_path / "case")
+    raw = yaml.safe_load(path.read_text())
+    fields = dict(hold_days=7, benchmark="CSI800", qualified_functions=["RETURN", "PROTECTION"],
+                  implementation_form="STANDALONE", max_gross_capacity_cny=1000000.125,
+                  approved_horizons=["5D"], style_groups=["value", "quality"])
+    raw.update(fields)
+    path.write_text(yaml.safe_dump(raw))
+    passport = _write_passport(tmp_path / "pp.json", strat_path=src, card_path=path)
+    out = export_saa_package(strategy_path=src, card_path=path, passport_path=passport,
+                             output_dir=tmp_path / "out")
+    evidence = json.loads(out.evidence_json_path.read_text())
+    assert evidence["strategy_card"]["max_gross_capacity_cny"] == 1000000.12
+    assert evidence["strategy_card"]["style_groups"] == ["quality", "value"]
+    for key in fields:
+        changed = dict(raw)
+        changed.pop(key)
+        if key == "implementation_form":
+            changed[key] = "TIMING"
+        path.write_text(yaml.safe_dump(changed))
+        with pytest.raises(ValueError, match="Hash drift"):
+            export_saa_package(strategy_path=src, card_path=path, passport_path=passport,
+                               output_dir=tmp_path / "out")
+    evaluator = pytest.importorskip("strategy_evaluation.contracts.card")
+    if hasattr(evaluator.StrategyCard, "approved_horizons"):
+        card = evaluator.load_strategy_card(raw)
+        entry = runpy.run_path(str(src))["build_weights"]
+        assert evaluator.compute_logic_sha256(entry, card) == out.logic_sha256
+
+
+def test_legacy_hash_never_authorizes_new_fields(tmp_path: Path) -> None:
+    src, path = write_synthetic_strategy_fixture(tmp_path / "legacy")
+    old = compute_logic_sha256_from_source(src.read_text(), load_strategy_card(path), legacy_v033=True)
+    pp = _write_passport(tmp_path / "pp.json", strat_path=src, card_path=path, logic_sha256=old)
+    out = export_saa_package(strategy_path=src, card_path=path, passport_path=pp, output_dir=tmp_path)
+    assert out.logic_sha256 == old
+    path.write_text(path.read_text() + "\nhold_days: 5\n")
+    with pytest.raises(ValueError, match="Hash drift"):
+        export_saa_package(strategy_path=src, card_path=path, passport_path=pp, output_dir=tmp_path)
 
 
 def test_cli_export_saa_e2e_and_error_exit(

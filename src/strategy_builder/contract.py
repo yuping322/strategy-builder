@@ -1,4 +1,4 @@
-"""Zero-dependency StrategyContract schemas aligned with strategy-evaluation v0.3.3."""
+"""Zero-dependency StrategyContract schemas aligned with strategy-evaluation v0.3.5."""
 
 from __future__ import annotations
 
@@ -114,6 +114,12 @@ class StrategyCard:
     benchmark: str = ""
     signal_semantics: str = "auto"
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
+    hold_days: int = 1
+    qualified_functions: tuple[str, ...] = ("RETURN",)
+    implementation_form: str = "STANDALONE"
+    max_gross_capacity_cny: float | None = None
+    style_groups: tuple[str, ...] = ()
+    approved_horizons: tuple[str, ...] = ("5D", "20D")
 
     @property
     def effective_family_id(self) -> str:
@@ -139,6 +145,12 @@ class StrategyCard:
             errs.append(f"family_id {self.family_id!r} contains unsafe path characters")
         if not isinstance(self.version, str) or not self.version.strip():
             errs.append("version must be a non-empty string")
+        if isinstance(self.hold_days, bool) or not isinstance(self.hold_days, int) or self.hold_days < 1:
+            errs.append("hold_days must be a positive integer")
+        if self.max_gross_capacity_cny is not None and (
+            not math.isfinite(self.max_gross_capacity_cny) or self.max_gross_capacity_cny <= 0
+        ):
+            errs.append("max_gross_capacity_cny must be finite and positive")
         if self.track not in ALLOWED_TRACKS:
             errs.append(f"invalid track={self.track!r}; allowed={ALLOWED_TRACKS}")
         if self.rebalance_type not in ALLOWED_REBALANCE_TYPES:
@@ -359,6 +371,35 @@ def _parse_presets(data: dict[str, Any]) -> tuple[PresetSpec, ...]:
     return tuple(out)
 
 
+def _labels(value: Any, default: tuple[str, ...] = ()) -> tuple[str, ...]:
+    if isinstance(value, str):
+        return (value,)
+    if value is None or isinstance(value, (tuple, list)):
+        return tuple(_as_str(x) for x in value) if value else default
+    raise ValueError("Expected a label or sequence of labels")
+
+
+def _benchmark(raw: dict[str, Any], feeds: list[Any] | tuple[Any, ...]) -> str:
+    if raw.get("benchmark"):
+        return _as_str(raw["benchmark"]).strip()
+    signal = raw.get("signal_definition") or {}
+    params = raw.get("parameters") or {}
+    hints = " ".join(str(x).lower() for x in (
+        raw.get("strategy_id"), signal.get("beta"),
+        params.get("pool"), params.get("universe"), *feeds,
+    ) if x)
+    for name, tokens in (
+        ("CSI1800", ("csi1800", "zz1800")),
+        ("CSI800", ("csi800", "zz800", "000906")),
+        ("000300.SH", ("csi300", "hs300", "000300")),
+        ("000905.SH", ("csi500", "zz500", "000905")),
+        ("000852.SH", ("csi1000", "zz1000", "000852")),
+    ):
+        if any(token in hints for token in tokens):
+            return name
+    return ""
+
+
 def load_strategy_card(card_source: str | Path | dict[str, Any]) -> StrategyCard:
     if isinstance(card_source, (str, Path)):
         try:
@@ -396,6 +437,14 @@ def load_strategy_card(card_source: str | Path | dict[str, Any]) -> StrategyCard
         or "auto"
     )
     signal_semantics = raw_sem.strip().lower()
+    params = raw.get("parameters") or {}
+    if not isinstance(params, dict):
+        raise ValueError("parameters must be a mapping")
+    hold = raw.get("hold_days")
+    if hold is None:
+        hold = sig_def.get("hold_days", params.get("hold_days"))
+    if hold is not None and (isinstance(hold, bool) or isinstance(hold, float) and not hold.is_integer()):
+        raise ValueError("hold_days must be a positive integer")
 
     return StrategyCard(
         strategy_id=_as_str(raw.get("strategy_id"), ""),
@@ -412,7 +461,16 @@ def load_strategy_card(card_source: str | Path | dict[str, Any]) -> StrategyCard
         family_id=_as_str(raw.get("family_id"), ""),
         version=_as_str(raw.get("version"), "1.0.0"),
         description=_as_str(raw.get("description"), ""),
-        benchmark=_as_str(raw.get("benchmark"), ""),
+        benchmark=_benchmark(raw, feeds),
+        hold_days=int(hold) if hold is not None else 1,
+        qualified_functions=_labels(raw.get("qualified_functions"), ("RETURN",)),
+        implementation_form=_as_str(raw.get("implementation_form"), "STANDALONE"),
+        max_gross_capacity_cny=(
+            _parse_float_field(raw, "max_gross_capacity_cny", 0.0)
+            if raw.get("max_gross_capacity_cny") is not None else None
+        ),
+        style_groups=_labels(raw.get("style_groups")),
+        approved_horizons=_labels(raw.get("approved_horizons"), ("5D", "20D")),
         signal_semantics=signal_semantics,
         raw=raw,
     )
