@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from strategy_builder._qdata_snapshot import open_snapshot, publication
 from strategy_builder.contract import StrategyContext, load_strategy_card
 from strategy_builder.eval_bridge import run_strategy_eval_check
 from strategy_builder.manifest_loader import load_factor_manifest, validate_card_against_manifest
@@ -51,8 +52,22 @@ def run_doctor(*, repo_root: Path, qdata_root: str | None = None) -> dict[str, o
         if not root_p.is_dir():
             ok = False
             qdata_info["error"] = f"qdata root directory does not exist: {root_p}"
+        try:
+            manifest = publication(root_p)
+            client = open_snapshot(manifest) if manifest else None
+        except (ImportError, RuntimeError, OSError, ValueError) as exc:
+            ok = False
+            qdata_info["error"] = str(exc)
+            client = None
         for tbl in ("stock_daily", "adj_factor", "etf_hist"):
             try:
+                if not ok:
+                    break
+                if client is not None:
+                    sid = client.resolved_snapshot_id
+                    qdata_info["snapshot_id"] = sid
+                    qdata_info[tbl] = {"ok": bool(client.catalog.snapshot_partitions(sid, tbl))}
+                    continue
                 loc = _resolve_table_dir(root_p, tbl)
                 qdata_info[tbl] = {"ok": True, "path": str(loc)}
             except QDataLakeError as exc:

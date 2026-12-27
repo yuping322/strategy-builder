@@ -1,4 +1,4 @@
-"""Read-only bridge for quant-data-platform (qdata v3.6 / Shared_Quant_Market_Data_FullA)."""
+"""Read-only bridge for quant-data-platform (qdata v2 or legacy Parquet / Shared_Quant_Market_Data_FullA)."""
 
 from __future__ import annotations
 
@@ -6,9 +6,12 @@ import os
 import re
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
+
+from ._qdata_snapshot import open_snapshot, publication, query_frame
 
 ENV_QDATA_ROOT = "QDATA_ROOT"
 ENV_QDATA_MARKET_DATA_DIR = "QDATA_MARKET_DATA_DIR"
@@ -38,7 +41,7 @@ class QDataLakeError(FileNotFoundError):
 
 
 def canonicalize_a_share_symbol(raw: object) -> str:
-    """Normalize symbol formats into canonical '<6-digit>.SH/.SZ/.BJ' (aligned with qdata v3.6)."""
+    """Normalize symbol formats into canonical '<6-digit>.SH/.SZ/.BJ' (aligned with qdata v2 or legacy Parquet)."""
     if raw is None or raw is pd.NA or raw is pd.NaT or isinstance(raw, bool):
         return ""
     if isinstance(raw, float) and np.isnan(raw):
@@ -277,12 +280,13 @@ def load_qdata_table(
     qdata_root: str | Path | None,
     table_name: str,
     *,
+    _client: Any = None,
     start_date: str | pd.Timestamp | None = None,
     end_date: str | pd.Timestamp | None = None,
     as_of: str | pd.Timestamp | None = None,
     columns: Sequence[str] | None = None,
 ) -> pd.DataFrame:
-    """Load a partitioned ZSTD Parquet table from qdata v3.6 with partition/column pruning and strict PIT."""
+    """Load a partitioned ZSTD Parquet table from qdata v2 or legacy Parquet with partition/column pruning and strict PIT."""
     resolved = resolve_qdata_root(qdata_root)
     if not resolved:
         raise QDataLakeError(
@@ -295,7 +299,6 @@ def load_qdata_table(
                 f"start_date ({start_date!r}) must be <= end_date ({end_date!r})"
             )
     root = Path(resolved)
-    target = _resolve_table_dir(root, table_name)
 
     proj_cols: list[str] | None = None
     if columns is not None:
@@ -312,21 +315,34 @@ def load_qdata_table(
             )
         )
 
-    if target.is_file():
-        df = _read_parquet_projected(target, proj_cols)
+    client = _client
+    if client is None:
+        manifest = publication(root)
+        if manifest:
+            client = open_snapshot(manifest)
+    if client is not None:
+        dataset = table_name.removeprefix("meta/") if isinstance(table_name, str) else ""
+        if not client.catalog.snapshot_partitions(client.resolved_snapshot_id, dataset):
+            raise QDataLakeError(f"{table_name!r} absent from qdata snapshot {client.resolved_snapshot_id}")
+        df = query_frame(client, dataset, start=start_date, end=end_date, as_of=as_of, columns=proj_cols)
+        df = _standardize_partition_cols(df)
     else:
-        all_files = sorted(target.glob("*.parquet"))
-        if not all_files:
-            raise QDataLakeError(f"No .parquet partitions found in {target}")
-        files = _prune_partition_files(
-            all_files, start_date=start_date, end_date=end_date, as_of=as_of
-        )
-        if not files:
-            empty_cols = list(dict.fromkeys(["date", "symbol", *columns])) if columns is not None else []
-            return pd.DataFrame(columns=empty_cols)
-        parts = [_read_parquet_projected(f, proj_cols) for f in files]
-        non_empty = [p for p in parts if not p.empty]
-        df = pd.concat(non_empty, ignore_index=True) if non_empty else parts[0]
+        target = _resolve_table_dir(root, table_name)
+        if target.is_file():
+            df = _read_parquet_projected(target, proj_cols)
+        else:
+            all_files = sorted(target.glob("*.parquet"))
+            if not all_files:
+                raise QDataLakeError(f"No .parquet partitions found in {target}")
+            files = _prune_partition_files(
+                all_files, start_date=start_date, end_date=end_date, as_of=as_of
+            )
+            if not files:
+                empty_cols = list(dict.fromkeys(["date", "symbol", *columns])) if columns is not None else []
+                return pd.DataFrame(columns=empty_cols)
+            parts = [_read_parquet_projected(f, proj_cols) for f in files]
+            non_empty = [p for p in parts if not p.empty]
+            df = pd.concat(non_empty, ignore_index=True) if non_empty else parts[0]
 
     if "date" in df.columns:
         if start_date is not None:
@@ -382,9 +398,12 @@ def load_qdata_market_panel(
             else req_start
         )
 
+    manifest = publication(resolve_qdata_root(qdata_root))
+    client = open_snapshot(manifest) if manifest else None
     df = load_qdata_table(
         qdata_root,
         table_name,
+        _client=client,
         start_date=fetch_start,
         end_date=end_date,
         as_of=as_of,
@@ -458,6 +477,7 @@ def load_qdata_market_panel(
                 adj = load_qdata_table(
                     qdata_root,
                     "adj_factor",
+                    _client=client,
                     start_date=fetch_start,
                     end_date=end_date,
                     as_of=as_of,

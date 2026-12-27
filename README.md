@@ -47,3 +47,9 @@ strategy-builder export-saa \
   --preset <approved_preset> \
   --output-dir path/to/short-alpha-admission
 ```
+
+## qdata v2
+
+在项目环境执行 `python -m pip install -r requirements-qdata.txt`，安装与 `routine-lake-v2-r1` 一致的固定版本。
+将 `QDATA_ROOT` 指向包含 `snapshots/CURRENT` 和 `canonical/` 的库根目录。可用 `QDATA_SNAPSHOT_ID` 固定具体快照，跨进程复现时请显式指定。发布指针或清单损坏时停止读取。
+同一市场面板的行情和复权因子共用一个快照。财报查询需要 as_of 或 end_date。仅有旧 Parquet 目录时保留原入口。

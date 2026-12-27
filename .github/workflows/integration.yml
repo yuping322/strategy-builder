@@ -28,7 +28,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ./strategy-evaluation
-          pip install -e "./strategy-builder[dev]"
+          pip install -e "./strategy-builder[dev]" -r strategy-builder/requirements-qdata.txt
 
       - name: Run full E2E suite (zero skips expected)
         working-directory: strategy-builder
