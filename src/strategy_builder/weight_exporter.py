@@ -66,8 +66,12 @@ def export_target_weights(
     table = pa.Table.from_pandas(write_df, schema=schema, preserve_index=False)
 
     tmp_path = parquet_path.with_suffix(".parquet.tmp")
-    pq.write_table(table, tmp_path, compression="zstd")
-    tmp_path.replace(parquet_path)
+    try:
+        pq.write_table(table, tmp_path, compression="zstd")
+        tmp_path.replace(parquet_path)
+    except OSError:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
     date_count = int(norm["date"].nunique())
     meta = {
@@ -82,8 +86,12 @@ def export_target_weights(
         "parquet_file": parquet_path.name,
     }
     meta_tmp = meta_path.with_suffix(".json.tmp")
-    meta_tmp.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    meta_tmp.replace(meta_path)
+    try:
+        meta_tmp.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        meta_tmp.replace(meta_path)
+    except OSError:
+        meta_tmp.unlink(missing_ok=True)
+        raise
 
     return ExportedWeightsArtifact(
         strategy_id=strategy_id,

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from strategy_builder.contract import StrategyCard
+from strategy_builder.contract import StrategyCard, _as_str
 
 ALLOWED_ROUTES = (
     "MAIN_POOL",
@@ -34,7 +34,7 @@ class AdmittedFactorEntry:
     route: str
     direction: int
     best_horizon: int
-    gate6_pass: bool = True
+    gate6_pass: bool = False
     valid_regime: str | None = None
     target_regimes: tuple[str, ...] = ()
     regime_affinity: int | None = None
@@ -68,14 +68,7 @@ class ManifestValidationResult:
     manifest_commit: str | None = None
 
 
-def _as_str(val: Any, default: str = "") -> str:
-    if val is None:
-        return default
-    if isinstance(val, bool):
-        raise ValueError(f"Expected string value, got boolean {val!r}")
-    if not isinstance(val, str):
-        raise ValueError(f"Expected string value, got {type(val).__name__} {val!r}")
-    return val
+
 
 
 def _opt_float(val: Any) -> float | None:
@@ -96,25 +89,11 @@ def _opt_int(val: Any) -> int | None:
 
 
 def _parse_direction(raw_dir: Any, fid: str) -> int:
-    if isinstance(raw_dir, bool):
+    if type(raw_dir) is not int or raw_dir not in (-1, 1):
         raise ValueError(
             f"Manifest factor entry {fid!r} has invalid direction={raw_dir!r}; expected -1 or 1"
         )
-    if isinstance(raw_dir, float) and not raw_dir.is_integer():
-        raise ValueError(
-            f"Manifest factor entry {fid!r} has invalid direction={raw_dir!r}; expected -1 or 1"
-        )
-    try:
-        d = int(raw_dir)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(
-            f"Manifest factor entry {fid!r} has invalid direction={raw_dir!r}; expected -1 or 1"
-        ) from exc
-    if d not in (-1, 1):
-        raise ValueError(
-            f"Manifest factor entry {fid!r} has invalid direction={raw_dir!r}; expected -1 or 1"
-        )
-    return d
+    return raw_dir
 
 
 def _parse_eval_window(val: Any, fid: str) -> int | None:
@@ -124,28 +103,6 @@ def _parse_eval_window(val: Any, fid: str) -> int | None:
             f"Manifest factor entry {fid!r} has invalid eval_window_days={val!r}; expected >= 1"
         )
     return days
-
-
-def _parse_target_regimes(val: Any) -> tuple[str, ...]:
-    if not val:
-        return ()
-    if isinstance(val, str):
-        s = val.strip()
-        return (s,) if s else ()
-    if isinstance(val, (list, tuple)):
-        out_r: list[str] = []
-        for x in val:
-            if x is None:
-                continue
-            if not isinstance(x, str):
-                raise ValueError(
-                    f"Invalid target_regimes item {x!r}; expected str, got {type(x).__name__}"
-                )
-            xs = x.strip()
-            if xs:
-                out_r.append(xs)
-        return tuple(out_r)
-    raise ValueError(f"Invalid target_regimes={val!r}; expected list/tuple of strings")
 
 
 def load_factor_manifest(source: str | Path | dict[str, Any]) -> FactorManifest:
@@ -159,7 +116,7 @@ def load_factor_manifest(source: str | Path | dict[str, Any]) -> FactorManifest:
     if not isinstance(raw, dict):
         raise ValueError(f"Manifest root must be a JSON object, got {type(raw).__name__}")
 
-    schema_version = _as_str(raw.get("schema_version"), "factor_manifest/1.0")
+    schema_version = _as_str(raw.get("schema_version"), "")
     if schema_version not in ALLOWED_SCHEMA_VERSIONS:
         raise ValueError(
             f"Unsupported manifest schema_version={schema_version!r}; "
@@ -186,23 +143,30 @@ def load_factor_manifest(source: str | Path | dict[str, Any]) -> FactorManifest:
             raise ValueError(f"Manifest factor_id must be a non-empty string, got {fid!r}")
         if not isinstance(info, dict):
             raise ValueError(f"Manifest factor entry {fid!r} must be a dict")
-        direction = _parse_direction(info.get("direction", 1), str(fid))
-        best_horizon = _opt_int(info.get("best_horizon", 20))
-        if best_horizon is None or best_horizon < 1:
+        direction = _parse_direction(info.get("direction"), str(fid))
+        best_horizon = info.get("best_horizon")
+        if type(best_horizon) is not int or best_horizon < 1:
             raise ValueError(
                 f"Manifest factor entry {fid!r} has invalid best_horizon={info.get('best_horizon')!r}"
             )
-        raw_g6 = info.get("gate6_pass", True)
+        raw_g6 = info.get("gate6_pass")
         if not isinstance(raw_g6, bool):
             raise ValueError(
                 f"Manifest factor entry {fid!r} has non-boolean gate6_pass={raw_g6!r}"
             )
-        route = _as_str(info.get("route"), "MAIN_POOL")
+        route = _as_str(info.get("route"), "")
         if route not in ALLOWED_ROUTES:
             raise ValueError(
                 f"Manifest factor entry {fid!r} has unsupported route={route!r}; "
                 f"allowed={ALLOWED_ROUTES}"
             )
+        targets = info.get("target_regimes", [])
+        if (
+            not isinstance(targets, list)
+            or (info["route"] == "CONDITIONAL_REGIME" and not targets)
+            or any(not isinstance(item, str) or not item.strip() for item in targets)
+        ):
+            raise ValueError(f"Invalid target_regimes for factor {fid!r}")
         factors[str(fid)] = AdmittedFactorEntry(
             factor_id=str(fid),
             route=route,
@@ -212,7 +176,7 @@ def load_factor_manifest(source: str | Path | dict[str, Any]) -> FactorManifest:
             valid_regime=(
                 _as_str(info["valid_regime"]) if info.get("valid_regime") is not None else None
             ),
-            target_regimes=_parse_target_regimes(info.get("target_regimes")),
+            target_regimes=tuple(item.strip() for item in targets),
             regime_affinity=_opt_int(info.get("regime_affinity")),
             eval_window_days=_parse_eval_window(info.get("eval_window_days"), str(fid)),
             icir=_opt_float(info.get("icir")),
@@ -264,6 +228,9 @@ def validate_card_against_manifest(
             reasons.append(
                 f"factor_id={dep.factor_id!r} not found in admitted_factors_manifest.json"
             )
+            continue
+        if entry.route == "CONDITIONAL_REGIME" and not entry.target_regimes:
+            reasons.append(f"factor_id={dep.factor_id!r} has no target_regimes")
             continue
         if entry.route not in ALLOWED_ROUTES:
             reasons.append(f"factor_id={dep.factor_id!r} has invalid route={entry.route!r}")

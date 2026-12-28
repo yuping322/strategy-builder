@@ -274,8 +274,12 @@ def _sanitize_json_value(val: Any) -> Any:
 
 def _atomic_write_text(path: Path, content: str) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(content, encoding="utf-8")
-    tmp.replace(path)
+    try:
+        tmp.write_text(content, encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _build_evidence_payload(
@@ -420,17 +424,18 @@ def _render_saa_profile_stub(
         "strategy_id": card.strategy_id, "version": card.version,
         "family_id": card.effective_family_id, "allocation": 0.0, "observe_when_zero": True,
     }
+    strategies_py = pprint.pformat([allocation], width=68, sort_dicts=False).replace("\n", "\n        ")
     return (
         f'"""SAA observation profile for {card.strategy_id} ({preset_obj.name}).\n\n'
         "Drop into extensions/src/short_alpha_admission_extensions/profiles/.\n"
         "Never append ad-hoc strategies directly into central config.py.\n"
         '"""\n\n'
         "from __future__ import annotations\n\n"
-        f"from {pkg_name} import register_profile\n\n"
+        f"from {pkg_name} import register_profile\n\n\n"
         f"{decorator}"
-        "def build_profile(project_root=None) -> dict:\n"
+        "def build_profile(project_root=None) -> dict[str, object]:\n"
         "    return {\n"
-        f'        "strategies": [{allocation!r}],\n'
+        f'        "strategies": {strategies_py},\n'
         f'        "execution": {{"default_entry": "{_entry_model(card)}"}},\n'
         f'        "evidence_sha256": {json.dumps(evidence_sha256)},\n'
         f'        "profile_id": {json.dumps(profile_id)},\n'
@@ -596,7 +601,13 @@ def export_saa_package(
             f"got {type(raw_weights_sha).__name__}"
         )
     weights_sha256: str | None = raw_weights_sha
-    reviewed_at = now.isoformat()
+    raw_issued_at = passport.get("issued_at")
+    if now_utc is not None:
+        reviewed_at = now.isoformat()
+    elif isinstance(raw_issued_at, str) and raw_issued_at.strip():
+        reviewed_at = raw_issued_at.strip()
+    else:
+        reviewed_at = "unspecified"
 
     out_root = Path(output_dir)
     strat_out = (
@@ -616,10 +627,6 @@ def export_saa_package(
         / f"{card.strategy_id}_profile.py"
     )
     evidence_out = out_root / "docs" / "evidence" / "admissions" / f"{card.strategy_id}.json"
-
-    strat_out.parent.mkdir(parents=True, exist_ok=True)
-    profile_out.parent.mkdir(parents=True, exist_ok=True)
-    evidence_out.parent.mkdir(parents=True, exist_ok=True)
 
     rendered_strat = _render_saa_strategy_module(
         card=card,
@@ -651,14 +658,14 @@ def export_saa_package(
         strategy_card=_card_to_canonical_dict(card),
         signal_definition={"hold_days": card.hold_days},
         execution={"entry_model": _entry_model(card)},
-        admission={"requested_role": "Window"},
+        handover_schema="builder_observation/1.0",
         risk_budget={
             "max_portfolio_weight": card.max_portfolio_weight,
             "max_single_name_weight": card.max_single_stock_weight,
             "max_industry_weight": card.max_industry_weight,
         },
         data={"sources": [
-            {"logical_name": feed, "known_at": "T_close" if feed == "stock_daily" else "T_after_close"}
+            {"logical_name": feed}
             for feed in feeds
         ]},
         module_sha256=hashlib.sha256(rendered_strat.encode("utf-8")).hexdigest(),
@@ -668,7 +675,13 @@ def export_saa_package(
         evidence_payload["admission_status"] = "DRAFT_NOT_ADMITTED"
         evidence_payload["pit_contract_verified"] = False
     rendered_evidence = (
-        json.dumps(_sanitize_json_value(evidence_payload), ensure_ascii=False, indent=2, allow_nan=False)
+        json.dumps(
+            _sanitize_json_value(evidence_payload),
+            ensure_ascii=False,
+            indent=2,
+            sort_keys=True,
+            allow_nan=False,
+        )
         + "\n"
     )
     rendered_profile = _render_saa_profile_stub(
@@ -679,6 +692,9 @@ def export_saa_package(
         ast.parse(rendered_profile, filename=str(profile_out))
     except SyntaxError as exc:
         raise RuntimeError(f"Rendered SAA profile failed AST gate: {exc}") from exc
+    strat_out.parent.mkdir(parents=True, exist_ok=True)
+    profile_out.parent.mkdir(parents=True, exist_ok=True)
+    evidence_out.parent.mkdir(parents=True, exist_ok=True)
     _atomic_write_text(strat_out, rendered_strat)
     _atomic_write_text(profile_out, rendered_profile)
     _atomic_write_text(evidence_out, rendered_evidence)

@@ -102,8 +102,8 @@ def test_factor_bridge_direction_locking_and_pit_slicing(tmp_path: Path) -> None
             "schema_version": "factor_manifest/1.0",
             "factor_evaluation_commit": "8f0fbed",
             "factors": {
-                "fc_quality_stability_60d": {"route": "MAIN_POOL", "direction": -1, "gate6_pass": True},
-                "fc_crowding_vol_gate_20d": {"route": "GATE_ONLY", "direction": 1, "gate6_pass": True},
+                "fc_quality_stability_60d": {"route": "MAIN_POOL", "direction": -1, "best_horizon": 20, "gate6_pass": True},
+                "fc_crowding_vol_gate_20d": {"route": "GATE_ONLY", "direction": 1, "best_horizon": 20, "gate6_pass": True},
             },
         }
     )

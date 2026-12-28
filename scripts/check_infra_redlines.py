@@ -27,7 +27,7 @@ FORBIDDEN_STRATEGY_DIRS = (
     "strategies",
 )
 
-HARDCODED_PATH_RE = re.compile(r"(/Users/[A-Za-z0-9_.-]+|[A-Za-z]:\\Users\\|" + "/content/" + "drive/MyDrive)")
+HARDCODED_PATH_RE = re.compile(r"(/Users/[A-Za-z0-9_.-]+|" + "/home/" + r"[A-Za-z0-9_.-]+/|[A-Za-z]:\\Users\\|" + "/content/" + "drive/MyDrive)")
 
 
 def check_zero_strategy_freeze(root: Path = ROOT) -> list[str]:
@@ -36,11 +36,13 @@ def check_zero_strategy_freeze(root: Path = ROOT) -> list[str]:
     if not (root / "src" / "strategy_builder").is_dir():
         errors.append("src/strategy_builder/ directory missing")
     for rel in FORBIDDEN_STRATEGY_DIRS:
-        if (root / rel).exists():
-            errors.append(
-                f"Zero-strategy freeze violated: {rel}/ must not exist in strategy-builder "
-                "(new strategies belong in the SAA extension package)"
-            )
+        for candidate in (root / rel, root / "src" / "strategy_builder" / rel):
+            if candidate.exists():
+                rel_disp = candidate.relative_to(root)
+                errors.append(
+                    f"Zero-strategy freeze violated: {rel_disp}/ must not exist in strategy-builder "
+                    "(new strategies belong in the SAA extension package)"
+                )
     return errors
 
 

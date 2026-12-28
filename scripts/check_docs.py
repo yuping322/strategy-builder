@@ -16,6 +16,7 @@ REQUIRED_DOCS = (
 FORBIDDEN_PATHS = (
     "research",
     "templates",
+    "strategies",
     "backtest.py",
     "scripts/scaffold_strategy.py",
     "scripts/run_colab_hub_task.py",

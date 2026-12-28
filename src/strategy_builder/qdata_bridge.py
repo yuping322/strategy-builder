@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 
 from ._qdata_snapshot import open_snapshot, publication, query_frame
+from .contract import _normalize_weights_date_col as _normalize_date_col
 
 ENV_QDATA_ROOT = "QDATA_ROOT"
 ENV_QDATA_MARKET_DATA_DIR = "QDATA_MARKET_DATA_DIR"
@@ -80,9 +81,14 @@ def _resolve_table_dir(qdata_root: Path, table_name: str) -> Path:
     if (
         not isinstance(table_name, str)
         or not table_name
+        or table_name.strip() != table_name
+        or table_name in {".", ".."}
         or ".." in table_name
         or "/" in table_name
         or "\\" in table_name
+        or "\x00" in table_name
+        or "\n" in table_name
+        or "\r" in table_name
     ):
         raise QDataLakeError(f"Invalid qdata table_name={table_name!r}")
     candidates: list[Path] = []
@@ -155,28 +161,7 @@ def _coerce_bool_series(series: pd.Series) -> pd.Series:
     return s_str.isin(true_vals).fillna(False).astype(bool)
 
 
-def _normalize_date_col(series: pd.Series) -> pd.Series:
-    if pd.api.types.is_datetime64_any_dtype(series):
-        dt_s = pd.to_datetime(series, errors="coerce")
-        if isinstance(dt_s.dtype, pd.DatetimeTZDtype):
-            dt_s = dt_s.dt.tz_localize(None)
-        return dt_s.dt.normalize()
-    s_str = (
-        series.astype("string")
-        .str.strip()
-        .str.replace(r"^(\d{8})\.0$", r"\1", regex=True)
-        .str.replace(r"(?:[Zz]|[+-]\d{2}:?\d{2})$", "", regex=True)
-    )
-    is_ymd8 = s_str.str.fullmatch(r"\d{8}").fillna(False)
-    if bool(is_ymd8.any()):
-        out = pd.Series(pd.NaT, index=series.index, dtype="datetime64[ns]")
-        out.loc[is_ymd8] = pd.to_datetime(s_str.loc[is_ymd8], format="%Y%m%d", errors="coerce")
-        if bool((~is_ymd8).any()):
-            out.loc[~is_ymd8] = pd.to_datetime(
-                s_str.loc[~is_ymd8], errors="coerce", format="mixed"
-            )
-        return out.dt.normalize()
-    return pd.to_datetime(s_str, errors="coerce", format="mixed").dt.normalize()
+
 
 
 def _partition_date_bounds(stem: str) -> tuple[pd.Timestamp, pd.Timestamp] | None:
@@ -293,11 +278,13 @@ def load_qdata_table(
             f"qdata root not specified; pass --qdata-root or set "
             f"{ENV_QDATA_ROOT} / {ENV_QDATA_MARKET_DATA_DIR}"
         )
-    if start_date is not None and end_date is not None:
-        if _to_naive_timestamp(start_date) > _to_naive_timestamp(end_date):
-            raise ValueError(
-                f"start_date ({start_date!r}) must be <= end_date ({end_date!r})"
-            )
+    start_ts = _to_naive_timestamp(start_date) if start_date is not None else None
+    end_ts = _to_naive_timestamp(end_date) if end_date is not None else None
+    as_of_ts = _to_naive_timestamp(as_of) if as_of is not None else None
+    if start_ts is not None and end_ts is not None and start_ts > end_ts:
+        raise ValueError(
+            f"start_date ({start_date!r}) must be <= end_date ({end_date!r})"
+        )
     root = Path(resolved)
 
     proj_cols: list[str] | None = None
@@ -320,10 +307,15 @@ def load_qdata_table(
         manifest = publication(root)
         if manifest:
             client = open_snapshot(manifest)
+    pit_enforced = False
     if client is not None:
         dataset = table_name.removeprefix("meta/") if isinstance(table_name, str) else ""
         if not client.catalog.snapshot_partitions(client.resolved_snapshot_id, dataset):
             raise QDataLakeError(f"{table_name!r} absent from qdata snapshot {client.resolved_snapshot_id}")
+        contract = client.contracts.get(dataset)
+        pit_enforced = (
+            as_of_ts is not None and contract.time_semantics.pit_policy == "required"
+        )
         df = query_frame(client, dataset, start=start_date, end=end_date, as_of=as_of, columns=proj_cols)
         df = _standardize_partition_cols(df)
     else:
@@ -345,12 +337,16 @@ def load_qdata_table(
             df = pd.concat(non_empty, ignore_index=True) if non_empty else parts[0]
 
     if "date" in df.columns:
-        if start_date is not None:
-            df = df[df["date"] >= _to_naive_timestamp(start_date)]
-        if end_date is not None:
-            df = df[df["date"] <= _to_naive_timestamp(end_date)]
-        if as_of is not None:
-            df = df[df["date"] <= _to_naive_timestamp(as_of)]
+        if start_ts is not None:
+            df = df[df["date"] >= start_ts]
+        if end_ts is not None:
+            df = df[df["date"] <= end_ts]
+        if as_of_ts is not None:
+            df = df[df["date"] <= as_of_ts]
+    elif as_of_ts is not None and not df.empty and not pit_enforced:
+        raise QDataLakeError(
+            f"qdata table {table_name!r} missing required 'date' column for PIT as_of={as_of!r}"
+        )
 
     return df.reset_index(drop=True)
 
@@ -552,27 +548,38 @@ def load_flat_market_panel(
     as_of: str | pd.Timestamp | None = None,
 ) -> pd.DataFrame:
     """Load a flat Parquet/CSV fallback market panel with standardized dates, symbols, numerics, and window filtering."""
-    if start_date is not None and end_date is not None:
-        if _to_naive_timestamp(start_date) > _to_naive_timestamp(end_date):
-            raise ValueError(
-                f"start_date ({start_date!r}) must be <= end_date ({end_date!r})"
-            )
+    start_ts = _to_naive_timestamp(start_date) if start_date is not None else None
+    end_ts = _to_naive_timestamp(end_date) if end_date is not None else None
+    as_of_ts = _to_naive_timestamp(as_of) if as_of is not None else None
+    if start_ts is not None and end_ts is not None and start_ts > end_ts:
+        raise ValueError(
+            f"start_date ({start_date!r}) must be <= end_date ({end_date!r})"
+        )
     mp = Path(market_data_path)
     if not mp.is_file():
         raise FileNotFoundError(f"Market data file not found: {mp}")
-    df = pd.read_parquet(mp) if mp.suffix.lower() == ".parquet" else pd.read_csv(mp)
+    if mp.suffix.lower() == ".parquet":
+        df = pd.read_parquet(mp)
+    else:
+        sym_dtypes: dict[str, str] = {c: "string" for c in _SYMBOL_COL_CANDIDATES}
+        df = pd.read_csv(mp, dtype=sym_dtypes)
     df = _standardize_partition_cols(df)
     for num_col in _NUMERIC_MARKET_COLS:
         if num_col in df.columns:
             df[num_col] = _coerce_numeric_series(df[num_col])
-    if "date" in df.columns:
+    if "date" not in df.columns:
+        if as_of_ts is not None or start_ts is not None or end_ts is not None:
+            raise QDataLakeError(
+                f"Flat market panel {mp.name!r} missing required 'date' column for window/PIT filtering"
+            )
+    else:
         df = df[df["date"].notna()]
-        if start_date is not None:
-            df = df[df["date"] >= _to_naive_timestamp(start_date)]
-        if end_date is not None:
-            df = df[df["date"] <= _to_naive_timestamp(end_date)]
-        if as_of is not None:
-            df = df[df["date"] <= _to_naive_timestamp(as_of)]
+        if start_ts is not None:
+            df = df[df["date"] >= start_ts]
+        if end_ts is not None:
+            df = df[df["date"] <= end_ts]
+        if as_of_ts is not None:
+            df = df[df["date"] <= as_of_ts]
     if "symbol" in df.columns:
         df = df[df["symbol"].astype(str).str.strip() != ""]
     return df.reset_index(drop=True)

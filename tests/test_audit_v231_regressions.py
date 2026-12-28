@@ -361,7 +361,7 @@ def test_round2_qdata_and_factor_bridge_tz_aware_and_dedupe(tmp_path: Path) -> N
             "presets": {"p1": {"tranche_divisor": 1, "params": {}}},
         }
     )
-    mf = load_factor_manifest({"schema_version": "factor_manifest/1.0", "factors": {"f1": {"route": "MAIN_POOL", "direction": -1}}})
+    mf = load_factor_manifest({"schema_version": "factor_manifest/1.0", "factors": {"f1": {"route": "MAIN_POOL", "direction": -1, "best_horizon": 20, "gate6_pass": True}}})
     fdf = pd.DataFrame(
         [
             {"date": "20260102", "symbol": "600000.SH", "f1": 2.0},
@@ -581,7 +581,7 @@ def test_round6_tz_parquet_factor_bridge_saa_preset_results_and_cli_errors(tmp_p
         }
     )
     mf = load_factor_manifest(
-        {"schema_version": "factor_manifest/1.0", "factors": {"f1": {"route": "MAIN_POOL", "direction": 1}}}
+        {"schema_version": "factor_manifest/1.0", "factors": {"f1": {"route": "MAIN_POOL", "direction": 1, "best_horizon": 20, "gate6_pass": True}}}
     )
     fdf = pd.DataFrame(
         [
@@ -1008,15 +1008,12 @@ def test_round11_mixed_date_formats_docstring_injection_blank_regime_doctor_utf8
     assert "import os" not in rendered.split('"""', 2)[2]
 
     # 3. manifest_loader strips blank target_regimes string
-    mf = load_factor_manifest(
-        {
+    with pytest.raises(ValueError, match="target_regimes"):
+        load_factor_manifest({
             "schema_version": "factor_manifest/1.1",
-            "factors": {
-                "f1": {"route": "CONDITIONAL_REGIME", "direction": 1, "best_horizon": 20, "target_regimes": "   "}
-            },
-        }
-    )
-    assert mf.factors["f1"].target_regimes == ()
+            "factors": {"f1": {"route": "CONDITIONAL_REGIME", "direction": 1,
+                               "best_horizon": 20, "gate6_pass": True, "target_regimes": "   "}},
+        })
 
 
 def test_round12_yaml_null_strings_mixed_schema_partitions_kwarg_ast_and_factor_dup_cols(
@@ -1862,7 +1859,7 @@ def test_round25_manifest_bool_and_nan_sha_strategy_nonfinite_int_params_and_tem
         load_factor_manifest(
             {
                 "schema_version": "factor_manifest/1.1",
-                "factors": {"f1": {"route": "MAIN_POOL", "direction": 1, "best_horizon": 20, "valid_regime": True}},
+                "factors": {"f1": {"route": "MAIN_POOL", "direction": 1, "best_horizon": 20, "gate6_pass": True, "valid_regime": True}},
             }
         )
     with pytest.raises(ValueError):
@@ -2326,7 +2323,7 @@ def test_round32_safe_identifier_family_id_and_manifest_strict_fields(
 
     # 3. manifest_loader rejects non-string target_regimes items, eval_window_days < 1, non-str manifest_sha256
     for bad_tr in ([True], [123]):
-        with pytest.raises(ValueError, match="target_regimes item"):
+        with pytest.raises(ValueError, match="target_regimes"):
             load_factor_manifest(
                 {
                     "schema_version": "factor_manifest/1.1",
@@ -2385,7 +2382,7 @@ def test_round33_route_bare_str_and_saa_identifier_guards(tmp_path: Path) -> Non
             {
                 "schema_version": "factor_manifest/1.0",
                 "factors": {
-                    "f1": {"route": "BOGUS_ROUTE", "direction": 1, "best_horizon": 20}
+                    "f1": {"route": "BOGUS_ROUTE", "direction": 1, "best_horizon": 20, "gate6_pass": True}
                 },
             }
         )
@@ -2522,7 +2519,7 @@ def test_round34_card_invariants_manifest_fid_and_eval_args() -> None:
             load_factor_manifest(
                 {
                     "schema_version": "factor_manifest/1.0",
-                    "factors": {bad_fid: {"route": "MAIN_POOL", "direction": 1}},  # type: ignore[dict-item]
+                    "factors": {bad_fid: {"route": "MAIN_POOL", "direction": 1, "best_horizon": 20, "gate6_pass": True}},  # type: ignore[dict-item]
                 }
             )
 
