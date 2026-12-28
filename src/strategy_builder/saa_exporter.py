@@ -26,6 +26,7 @@ import hashlib
 import json
 import keyword
 import math
+import numbers
 import pprint
 import sys
 import textwrap
@@ -227,13 +228,20 @@ def compute_logic_sha256_from_source(
 
     source_code = source_code.lstrip("\ufeff")
     mod_tree = ast.parse(source_code)
-    fn_node: ast.FunctionDef | None = None
-    for node in mod_tree.body:
-        if isinstance(node, ast.FunctionDef) and node.name == entrypoint_name:
-            fn_node = node
-            break
-    if fn_node is None:
+    matches: list[ast.FunctionDef | ast.AsyncFunctionDef] = [
+        node
+        for node in mod_tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == entrypoint_name
+    ]
+    if not matches:
         raise ValueError(f"Entrypoint function {entrypoint_name!r} not found in strategy source")
+    if len(matches) > 1:
+        raise ValueError(
+            f"Duplicate entrypoint function {entrypoint_name!r} found in strategy source ({len(matches)} definitions)"
+        )
+    if isinstance(matches[0], ast.AsyncFunctionDef):
+        raise ValueError(f"Entrypoint function {entrypoint_name!r} must be synchronous def, not async def")
+    fn_node = matches[0]
 
     lines = source_code.splitlines(keepends=True)
     first_line = fn_node.decorator_list[0].lineno if fn_node.decorator_list else fn_node.lineno
@@ -248,7 +256,7 @@ def compute_logic_sha256_from_source(
 
 
 def _parse_iso_utc(ts: str) -> datetime:
-    dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    dt = datetime.fromisoformat(ts.strip().replace("Z", "+00:00"))
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=UTC)
     return dt.astimezone(UTC)
@@ -263,8 +271,9 @@ def _get_preset_result(passport: dict[str, Any], preset_name: str) -> dict[str, 
 
 
 def _sanitize_json_value(val: Any) -> Any:
-    if isinstance(val, float) and not math.isfinite(val):
-        return None
+    if not isinstance(val, bool) and isinstance(val, numbers.Real) and not isinstance(val, numbers.Integral):
+        fval = float(val)
+        return None if not math.isfinite(fval) else fval
     if isinstance(val, dict):
         return {k: _sanitize_json_value(v) for k, v in val.items()}
     if isinstance(val, (list, tuple)):
@@ -275,9 +284,9 @@ def _sanitize_json_value(val: Any) -> Any:
 def _atomic_write_text(path: Path, content: str) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     try:
-        tmp.write_text(content, encoding="utf-8")
+        tmp.write_text(content, encoding="utf-8", newline="\n")
         tmp.replace(path)
-    except OSError:
+    except Exception:
         tmp.unlink(missing_ok=True)
         raise
 
@@ -391,7 +400,11 @@ def _render_saa_strategy_module(
         doc_node = tree.body[0]
         start_idx = doc_node.lineno - 1
         end_idx = doc_node.end_lineno if doc_node.end_lineno is not None else doc_node.lineno
-        body = "".join(lines[:start_idx] + lines[end_idx:]).lstrip()
+        shares_line = len(tree.body) > 1 and tree.body[1].lineno == end_idx
+        if shares_line:
+            body = source_code.lstrip()
+        else:
+            body = "".join(lines[:start_idx] + lines[end_idx:]).lstrip()
     else:
         body = source_code.lstrip()
 
@@ -468,6 +481,8 @@ def export_saa_package(
     """Export a strategy-builder strategy into a compliant 3-file SAA handover bundle."""
     if not isinstance(data_window, str) or not isinstance(trial_ledger_hash, str):
         raise ValueError("data_window and trial_ledger_hash must be strings")
+    if not isinstance(output_dir, (str, Path)) or not str(output_dir).strip():
+        raise ValueError(f"output_dir must be a non-empty path, got {output_dir!r}")
     strat_file = Path(strategy_path)
     source_code = strat_file.read_text(encoding="utf-8-sig")
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numbers
 import os
 import re
 from collections.abc import Sequence
@@ -112,20 +113,28 @@ _TZ_SUFFIX_RE = re.compile(r"(?:[Zz]|[+-]\d{2}:?\d{2})$")
 def _to_naive_timestamp(val: str | int | pd.Timestamp) -> pd.Timestamp:
     if isinstance(val, bool):
         raise ValueError(f"Invalid timestamp value: {val!r}")
-    if isinstance(val, (int, np.integer)):
-        s_int = str(int(val))
-        if len(s_int) == 8:
-            ts = pd.to_datetime(s_int, format="%Y%m%d", errors="coerce")
+    if isinstance(val, numbers.Integral):
+        ival = int(val)
+        if 10000101 <= ival <= 99991231:
+            ts = pd.to_datetime(str(ival), format="%Y%m%d", errors="coerce")
         else:
-            ts = pd.Timestamp(val)
+            raise ValueError(f"Invalid integer timestamp value (expected 8-digit YYYYMMDD): {val!r}")
+    elif isinstance(val, numbers.Real):
+        raise ValueError(f"Invalid numeric timestamp value (expected date string or YYYYMMDD int): {val!r}")
     elif isinstance(val, str):
         s_val = val.strip()
         if re.fullmatch(r"\d{8}", s_val):
             ts = pd.to_datetime(s_val, format="%Y%m%d", errors="coerce")
         else:
-            ts = pd.Timestamp(_TZ_SUFFIX_RE.sub("", s_val))
+            try:
+                ts = pd.Timestamp(_TZ_SUFFIX_RE.sub("", s_val))
+            except (ValueError, TypeError, OverflowError) as exc:
+                raise ValueError(f"Invalid timestamp value: {val!r}") from exc
     else:
-        ts = pd.Timestamp(val)
+        try:
+            ts = pd.Timestamp(val)
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise ValueError(f"Invalid timestamp value: {val!r}") from exc
     if pd.isna(ts):
         raise ValueError(f"Invalid/NaT timestamp value: {val!r}")
     if ts.tzinfo is not None:
@@ -310,13 +319,25 @@ def load_qdata_table(
     pit_enforced = False
     if client is not None:
         dataset = table_name.removeprefix("meta/") if isinstance(table_name, str) else ""
+        if (
+            not dataset
+            or dataset.strip() != dataset
+            or dataset in {".", ".."}
+            or ".." in dataset
+            or "/" in dataset
+            or "\\" in dataset
+            or "\x00" in dataset
+            or "\n" in dataset
+            or "\r" in dataset
+        ):
+            raise QDataLakeError(f"Invalid qdata table_name={table_name!r}")
         if not client.catalog.snapshot_partitions(client.resolved_snapshot_id, dataset):
             raise QDataLakeError(f"{table_name!r} absent from qdata snapshot {client.resolved_snapshot_id}")
         contract = client.contracts.get(dataset)
         pit_enforced = (
             as_of_ts is not None and contract.time_semantics.pit_policy == "required"
         )
-        df = query_frame(client, dataset, start=start_date, end=end_date, as_of=as_of, columns=proj_cols)
+        df = query_frame(client, dataset, start=start_ts, end=end_ts, as_of=as_of_ts, columns=proj_cols)
         df = _standardize_partition_cols(df)
     else:
         target = _resolve_table_dir(root, table_name)
@@ -580,6 +601,13 @@ def load_flat_market_panel(
             df = df[df["date"] <= end_ts]
         if as_of_ts is not None:
             df = df[df["date"] <= as_of_ts]
+    for flag_col in ("is_suspended", "is_limit_up", "is_limit_down"):
+        if flag_col in df.columns:
+            df[flag_col] = _coerce_bool_series(df[flag_col])
     if "symbol" in df.columns:
         df = df[df["symbol"].astype(str).str.strip() != ""]
+    if "symbol" in df.columns and "date" in df.columns and not df.empty:
+        df = df.sort_values(["symbol", "date"]).drop_duplicates(
+            subset=["symbol", "date"], keep="last"
+        )
     return df.reset_index(drop=True)

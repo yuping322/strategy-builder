@@ -32,8 +32,15 @@ def check_docs(root: Path = ROOT) -> list[str]:
         if not p.is_file() or p.stat().st_size == 0:
             errs.append(f"Missing or empty required doc: {rel}")
     for forbidden in FORBIDDEN_PATHS:
-        if (root / forbidden).exists():
+        cand = root / forbidden
+        if cand.exists() or cand.is_symlink():
             errs.append(f"Zero-strategy freeze violated: forbidden path still exists: {forbidden}")
+    for nested_dir in ("research", "templates", "strategies"):
+        nested = root / "src" / "strategy_builder" / nested_dir
+        if nested.exists() or nested.is_symlink():
+            errs.append(
+                f"Zero-strategy freeze violated: forbidden path still exists: src/strategy_builder/{nested_dir}"
+            )
     readme = root / "README.md"
     if readme.is_file():
         txt = readme.read_text(encoding="utf-8")

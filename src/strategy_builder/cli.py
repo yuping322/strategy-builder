@@ -49,16 +49,17 @@ def run_doctor(*, repo_root: Path, qdata_root: str | None = None) -> dict[str, o
     ok = True
     if resolved_qdata:
         root_p = Path(resolved_qdata)
+        client = None
         if not root_p.is_dir():
             ok = False
             qdata_info["error"] = f"qdata root directory does not exist: {root_p}"
-        try:
-            manifest = publication(root_p)
-            client = open_snapshot(manifest) if manifest else None
-        except (ImportError, RuntimeError, OSError, ValueError) as exc:
-            ok = False
-            qdata_info["error"] = str(exc)
-            client = None
+        else:
+            try:
+                manifest = publication(root_p)
+                client = open_snapshot(manifest) if manifest else None
+            except (ImportError, RuntimeError, OSError, ValueError) as exc:
+                ok = False
+                qdata_info["error"] = str(exc)
         for tbl in ("stock_daily", "adj_factor", "etf_hist"):
             try:
                 if not ok:
@@ -70,7 +71,7 @@ def run_doctor(*, repo_root: Path, qdata_root: str | None = None) -> dict[str, o
                     continue
                 loc = _resolve_table_dir(root_p, tbl)
                 qdata_info[tbl] = {"ok": True, "path": str(loc)}
-            except QDataLakeError as exc:
+            except (QDataLakeError, KeyError, ValueError, RuntimeError, OSError) as exc:
                 qdata_info[tbl] = {"ok": False, "error": str(exc)}
 
     se_installed = importlib.util.find_spec("strategy_evaluation") is not None
@@ -81,12 +82,14 @@ def run_doctor(*, repo_root: Path, qdata_root: str | None = None) -> dict[str, o
 
     zero_strategy_verified = True
     for forbidden in ("research", "templates", "strategies"):
-        if (repo_root / forbidden).exists():
-            ok = False
-            zero_strategy_verified = False
-            repo_errors.append(
-                f"zero-strategy freeze violated: {forbidden}/ must not exist under {repo_root}"
-            )
+        for candidate in (repo_root / forbidden, repo_root / "src" / "strategy_builder" / forbidden):
+            if candidate.exists() or candidate.is_symlink():
+                ok = False
+                zero_strategy_verified = False
+                rel_disp = candidate.relative_to(repo_root)
+                repo_errors.append(
+                    f"zero-strategy freeze violated: {rel_disp}/ must not exist under {repo_root}"
+                )
 
     result: dict[str, object] = {
         "healthy": ok,
@@ -259,7 +262,7 @@ def main(argv: list[str] | None = None) -> int:
                 preset_name=preset.name,
                 output_dir=Path(args.output_dir),
             )
-        except (QDataLakeError, ValueError, KeyError, TypeError, AttributeError, ImportError, OSError) as exc:
+        except (QDataLakeError, ValueError, KeyError, TypeError, AttributeError, ImportError, OSError, RuntimeError) as exc:
             print(json.dumps({"built": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
             return 2
         print(

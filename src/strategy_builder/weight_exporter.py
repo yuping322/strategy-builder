@@ -44,6 +44,8 @@ def export_target_weights(
             f"Refusing to export invalid target weights for {strategy_id}:{preset_name}: {errs}"
         )
 
+    if not isinstance(output_dir, (str, Path)) or not str(output_dir).strip():
+        raise ValueError(f"output_dir must be a non-empty path, got {output_dir!r}")
     out_root = Path(output_dir)
     out_root.mkdir(parents=True, exist_ok=True)
     parquet_path = out_root / f"{strategy_id}__{preset_name}.parquet"
@@ -69,7 +71,7 @@ def export_target_weights(
     try:
         pq.write_table(table, tmp_path, compression="zstd")
         tmp_path.replace(parquet_path)
-    except OSError:
+    except Exception:
         tmp_path.unlink(missing_ok=True)
         raise
 
@@ -87,9 +89,9 @@ def export_target_weights(
     }
     meta_tmp = meta_path.with_suffix(".json.tmp")
     try:
-        meta_tmp.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        meta_tmp.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
         meta_tmp.replace(meta_path)
-    except OSError:
+    except Exception:
         meta_tmp.unlink(missing_ok=True)
         raise
 

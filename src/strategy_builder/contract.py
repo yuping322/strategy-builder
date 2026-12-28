@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import numbers
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -297,8 +298,11 @@ def _parse_float_field(raw: dict[str, Any], key: str, default: float) -> float:
 
 
 def _normalize_param_value(val: Any) -> Any:
-    if isinstance(val, float) and not math.isfinite(val):
-        raise ValueError(f"preset params must not contain non-finite float {val!r}")
+    if not isinstance(val, bool) and isinstance(val, numbers.Real) and not isinstance(val, numbers.Integral):
+        fval = float(val)
+        if not math.isfinite(fval):
+            raise ValueError(f"preset params must not contain non-finite float {val!r}")
+        return fval
     if isinstance(val, (datetime, date)):
         return val.isoformat()
     if isinstance(val, dict):

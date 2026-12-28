@@ -46,8 +46,29 @@ def build_strategy_eval_command(
     ledger_path: str | Path = "var/strategy_eval/trial_ledger.jsonl",
 ) -> list[str]:
     """Construct exact CLI arguments for `strategy-evaluation` v0.3.3 `check`."""
-    if bool(entrypoint) == bool(signals_path):
+    if entrypoint is not None and not isinstance(entrypoint, str):
+        raise ValueError(f"entrypoint must be a string, got {type(entrypoint).__name__}")
+    if signals_path is not None and not isinstance(signals_path, (str, Path)):
+        raise ValueError(f"signals_path must be a str or Path, got {type(signals_path).__name__}")
+    norm_entry = entrypoint.strip() if isinstance(entrypoint, str) else ""
+    norm_signals = str(signals_path).strip() if signals_path is not None else ""
+    if bool(norm_entry) == bool(norm_signals):
         raise ValueError("Specify exactly one of entrypoint or signals_path")
+    entrypoint = norm_entry or None
+    signals_path = norm_signals or None
+    for _req_name, _req_val in (
+        ("card_path", card_path),
+        ("output_dir", output_dir),
+        ("ledger_path", ledger_path),
+    ):
+        if not isinstance(_req_val, (str, Path)) or not str(_req_val).strip():
+            raise ValueError(f"{_req_name} must be a non-empty path, got {_req_val!r}")
+    for _opt_name, _opt_val in (
+        ("factor_manifest", factor_manifest),
+        ("bundle_dir", bundle_dir),
+    ):
+        if _opt_val is not None and (not isinstance(_opt_val, (str, Path)) or not str(_opt_val).strip()):
+            raise ValueError(f"{_opt_name} must be a non-empty path, got {_opt_val!r}")
     norm_qdata = str(qdata_root).strip() if qdata_root is not None else ""
     norm_market = str(market_data_path).strip() if market_data_path is not None else ""
     if norm_qdata and norm_market:

@@ -37,7 +37,7 @@ def check_zero_strategy_freeze(root: Path = ROOT) -> list[str]:
         errors.append("src/strategy_builder/ directory missing")
     for rel in FORBIDDEN_STRATEGY_DIRS:
         for candidate in (root / rel, root / "src" / "strategy_builder" / rel):
-            if candidate.exists():
+            if candidate.exists() or candidate.is_symlink():
                 rel_disp = candidate.relative_to(root)
                 errors.append(
                     f"Zero-strategy freeze violated: {rel_disp}/ must not exist in strategy-builder "
