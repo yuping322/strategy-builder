@@ -258,8 +258,12 @@ def _sanitize_json_value(val: Any) -> Any:
 
 def _atomic_write_text(path: Path, content: str) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(content, encoding="utf-8")
-    tmp.replace(path)
+    try:
+        tmp.write_text(content, encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _build_evidence_payload(
@@ -395,9 +399,9 @@ def _render_saa_profile_stub(*, card: StrategyCard, preset_obj: PresetSpec) -> s
         "Never append ad-hoc strategies directly into central config.py.\n"
         '"""\n\n'
         "from __future__ import annotations\n\n"
-        f"from {pkg_name} import register_profile\n\n"
+        f"from {pkg_name} import register_profile\n\n\n"
         f"@register_profile({json.dumps(profile_id)})\n"
-        "def build_profile() -> dict:\n"
+        "def build_profile() -> dict[str, object]:\n"
         "    return {\n"
         f'        "profile_id": {json.dumps(profile_id)},\n'
         f'        "strategy_id": {json.dumps(card.strategy_id)},\n'
@@ -558,7 +562,13 @@ def export_saa_package(
             f"got {type(raw_weights_sha).__name__}"
         )
     weights_sha256: str | None = raw_weights_sha
-    reviewed_at = now.isoformat()
+    raw_issued_at = passport.get("issued_at")
+    if now_utc is not None:
+        reviewed_at = now.isoformat()
+    elif isinstance(raw_issued_at, str) and raw_issued_at.strip():
+        reviewed_at = raw_issued_at.strip()
+    else:
+        reviewed_at = "unspecified"
 
     out_root = Path(output_dir)
     strat_out = (
@@ -578,10 +588,6 @@ def export_saa_package(
         / f"{card.strategy_id}_profile.py"
     )
     evidence_out = out_root / "docs" / "evidence" / "admissions" / f"{card.strategy_id}.json"
-
-    strat_out.parent.mkdir(parents=True, exist_ok=True)
-    profile_out.parent.mkdir(parents=True, exist_ok=True)
-    evidence_out.parent.mkdir(parents=True, exist_ok=True)
 
     rendered_strat = _render_saa_strategy_module(
         card=card,
@@ -610,9 +616,18 @@ def export_saa_package(
     except SyntaxError as exc:
         raise RuntimeError(f"Rendered SAA profile failed AST gate: {exc}") from exc
     rendered_evidence = (
-        json.dumps(_sanitize_json_value(evidence_payload), ensure_ascii=False, indent=2, allow_nan=False)
+        json.dumps(
+            _sanitize_json_value(evidence_payload),
+            ensure_ascii=False,
+            indent=2,
+            sort_keys=True,
+            allow_nan=False,
+        )
         + "\n"
     )
+    strat_out.parent.mkdir(parents=True, exist_ok=True)
+    profile_out.parent.mkdir(parents=True, exist_ok=True)
+    evidence_out.parent.mkdir(parents=True, exist_ok=True)
     _atomic_write_text(strat_out, rendered_strat)
     _atomic_write_text(profile_out, rendered_profile)
     _atomic_write_text(evidence_out, rendered_evidence)

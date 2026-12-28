@@ -48,14 +48,19 @@ def build_strategy_eval_command(
     """Construct exact CLI arguments for `strategy-evaluation` v0.3.3 `check`."""
     if bool(entrypoint) == bool(signals_path):
         raise ValueError("Specify exactly one of entrypoint or signals_path")
-    if qdata_root and market_data_path:
+    norm_qdata = str(qdata_root).strip() if qdata_root is not None else ""
+    norm_market = str(market_data_path).strip() if market_data_path is not None else ""
+    if norm_qdata and norm_market:
         raise ValueError("Specify only one of qdata_root or market_data_path")
-    if not qdata_root and not market_data_path:
-        qdata_root = resolve_qdata_root()
-    if not qdata_root and not market_data_path:
+    if not norm_qdata and not norm_market:
+        resolved = resolve_qdata_root()
+        norm_qdata = str(resolved) if resolved is not None else ""
+    if not norm_qdata and not norm_market:
         raise ValueError(
             "Specify qdata_root or market_data_path (or set QDATA_ROOT / QDATA_MARKET_DATA_DIR)"
         )
+    qdata_root = norm_qdata or None
+    market_data_path = norm_market or None
     if ortho_scope not in ALLOWED_ORTHO_SCOPES:
         raise ValueError(
             f"Unsupported ortho_scope={ortho_scope!r}; expected one of {ALLOWED_ORTHO_SCOPES}"

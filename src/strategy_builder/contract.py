@@ -26,7 +26,7 @@ ALLOWED_FACTOR_USAGES = ("primary", "gate", "overlay")
 ALLOWED_SIGNAL_SEMANTICS = ("auto", "target_portfolio", "entry_cohort")
 REQUIRED_WEIGHT_COLUMNS = ("date", "symbol", "weight")
 MAX_PRESETS = 3
-SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+SAFE_IDENTIFIER_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
 
 
 def is_safe_identifier(value: str) -> bool:
