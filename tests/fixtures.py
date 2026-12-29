@@ -245,3 +245,12 @@ def write_synthetic_strategy_fixture(
         encoding="utf-8",
     )
     return strategy_py, card_yaml
+
+
+def write_weights_evidence(directory: Path) -> dict[str, str]:
+    from strategy_builder.contract import compute_weights_sha256
+
+    weights = pd.DataFrame({"date": ["2026-01-05"], "symbol": ["600000.SH"], "weight": [0.1]})
+    path = directory / "weights.parquet"
+    weights.to_parquet(path, index=False)
+    return {"weights_path": path.name, "weights_sha256": compute_weights_sha256(weights)}

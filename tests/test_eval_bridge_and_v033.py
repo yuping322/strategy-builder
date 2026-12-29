@@ -37,6 +37,7 @@ from strategy_builder.saa_exporter import (
     compute_passport_sha256,
     export_saa_package,
 )
+from tests.fixtures import write_weights_evidence
 
 
 def test_build_strategy_eval_command_entrypoint_and_benchmark(tmp_path: Path) -> None:
@@ -325,7 +326,7 @@ def test_saa_exporter_dual_parity_v033_and_v032(tmp_path: Path) -> None:
             "verdict": "PASS",
             "approved_presets": ["std"],
             "rejected_presets": {},
-            "preset_results": {"std": {"preset": "std", "passed": True, "weights_sha256": "a" * 64}},
+            "preset_results": {"std": {"preset": "std", "passed": True, **write_weights_evidence(tmp_path)}},
             "trial_count": 1,
             "logic_sha256": sha,
             "issued_at": "2026-12-22T00:00:00Z",
@@ -355,7 +356,7 @@ def test_saa_exporter_dual_parity_v033_and_v032(tmp_path: Path) -> None:
         "verdict": "PASS",
         "approved_presets": ["std"],
         "rejected_presets": {},
-        "preset_results": {"std": {"preset": "std", "passed": True, "weights_sha256": "a" * 64}},
+        "preset_results": {"std": {"preset": "std", "passed": True, **write_weights_evidence(tmp_path)}},
         "trial_count": 1,
         "logic_sha256": sha_v032,
         "issued_at": "2026-12-22T00:00:00Z",

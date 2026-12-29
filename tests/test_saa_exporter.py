@@ -17,7 +17,7 @@ from strategy_builder.saa_exporter import (
     export_saa_package,
     verify_zero_external_dependencies,
 )
-from tests.fixtures import write_synthetic_strategy_fixture
+from tests.fixtures import write_synthetic_strategy_fixture, write_weights_evidence
 
 
 def _write_passport(
@@ -53,7 +53,7 @@ def _write_passport(
             "standard_20": {
                 "preset": "standard_20",
                 "passed": verdict == "PASS",
-                "weights_sha256": "abc123def456",
+                **write_weights_evidence(path.parent),
                 "fill_ratio_50w": 0.96,
                 "fill_ratio_100w": 0.98,
                 "excess_cagr_2x": 0.145,
@@ -313,3 +313,25 @@ def test_cli_export_saa_e2e_and_error_exit(
         ]
     )
     assert rc2 == 2
+
+
+@pytest.mark.parametrize("field,value", [
+    ("weights_path", None), ("weights_sha256", "0" * 64), ("reasons", ["rejected"]),
+    ("nw_tstat", None), ("max_corr", False),
+])
+def test_rejects_invalid_evidence_on_other_approved_preset(
+    tmp_path: Path, field: str, value: object
+) -> None:
+    strat, card = write_synthetic_strategy_fixture(tmp_path / "fx")
+    path = _write_passport(tmp_path / "pp.json", strat_path=strat, card_path=card)
+    passport = json.loads(path.read_text())
+    passport["approved_presets"].append("other")
+    other = {**passport["preset_results"]["standard_20"], "preset": "other", field: value}
+    passport["preset_results"]["other"] = other
+    passport["passport_sha256"] = compute_passport_sha256(passport)
+    path.write_text(json.dumps(passport))
+    with pytest.raises(ValueError, match="other"):
+        export_saa_package(
+            strategy_path=strat, card_path=card, passport_path=path,
+            output_dir=tmp_path / "out", preset="standard_20",
+        )

@@ -33,7 +33,7 @@ from strategy_builder.saa_exporter import (
     export_saa_package,
 )
 from strategy_builder.weight_exporter import export_target_weights
-from tests.fixtures import write_synthetic_strategy_fixture
+from tests.fixtures import write_synthetic_strategy_fixture, write_weights_evidence
 
 
 def _sign_passport(payload: dict[str, Any]) -> dict[str, Any]:
@@ -82,7 +82,7 @@ def _make_valid_passport(
             card.presets[0].name: {
                 "preset": card.presets[0].name,
                 "passed": True,
-                "weights_sha256": "a" * 64,
+                **write_weights_evidence(strat_path.parent.parent),
                 "fill_ratio_50w": 0.96,
                 "fill_ratio_100w": 0.98,
                 "excess_cagr_2x": 0.14,
@@ -499,7 +499,7 @@ presets:
     # 3. returns_path traversal
     pp_trav = _write_pp(
         "pp_trav.json",
-        {"weights_sha256": "a" * 64, "returns_path": "../../etc/passwd", "returns_sha256": "b" * 64},
+        {**write_weights_evidence(tmp_path), "returns_path": "../../etc/passwd", "returns_sha256": "b" * 64},
     )
     with pytest.raises(ValueError, match="escapes|relative|absolute"):
         export_saa_package(
@@ -515,7 +515,7 @@ presets:
     (tmp_path / "returns_std.parquet").write_bytes(b"actual returns")
     pp_tamper = _write_pp(
         "pp_tamper.json",
-        {"weights_sha256": "a" * 64, "returns_path": "returns_std.parquet", "returns_sha256": "b" * 64},
+        {**write_weights_evidence(tmp_path), "returns_path": "returns_std.parquet", "returns_sha256": "b" * 64},
     )
     with pytest.raises(ValueError, match="returns file tampered"):
         export_saa_package(

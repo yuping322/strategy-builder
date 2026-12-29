@@ -519,6 +519,77 @@ def _render_saa_profile_stub(
     )
 
 
+_PRESET_METRICS = (
+    "fill_ratio_50w", "fill_ratio_100w", "excess_cagr_2x", "ann_turnover_1way",
+    "nw_alpha_ann", "nw_tstat", "pbo_cscv", "dsr", "max_corr",
+    "delta_sharpe_full", "delta_mdd_full", "delta_sharpe_fpe",
+)
+
+
+def _verify_preset_evidence(
+    name: str, info: dict[str, Any], pp_file: Path, *, verify_hash: bool
+) -> None:
+    reasons = info.get("reasons")
+    if reasons is not None and (not isinstance(reasons, list) or reasons):
+        raise ValueError(f"Refusing SAA export: approved preset {name!r} has invalid reasons")
+    for key in _PRESET_METRICS:
+        if key in info and not _is_finite_number(info[key]):
+            raise ValueError(f"Refusing SAA export: approved preset {name!r} has invalid {key}")
+    raw_weights_sha = info.get("weights_sha256")
+    if raw_weights_sha is not None and not isinstance(raw_weights_sha, str):
+        raise ValueError(f"Passport preset_results[{name!r}].weights_sha256 must be str or null")
+    if not isinstance(raw_weights_sha, str) or not raw_weights_sha.strip():
+        raise ValueError(f"Refusing SAA export: preset {name!r} missing required weights_sha256")
+    raw_w_path = info.get("weights_path")
+    if not isinstance(raw_w_path, str) or not raw_w_path.strip():
+        raise ValueError(f"Refusing SAA export: preset {name!r} missing required weights_path")
+    wp, wp_err = _resolve_contained_path(pp_file.parent, raw_w_path)
+    if wp_err is not None or wp is None:
+        raise ValueError(f"Refusing SAA export: preset {name!r}: {wp_err}")
+    if verify_hash:
+        if not wp.is_file():
+            raise ValueError(
+                f"Refusing SAA export: weights file not found for preset {name!r}: {wp}"
+            )
+        try:
+            actual_w_sha = compute_weights_sha256(pd.read_parquet(wp))
+        except Exception as exc:
+            raise ValueError(
+                f"Refusing SAA export: unreadable/corrupt weights file for preset {name!r}: {exc}"
+            ) from exc
+        if actual_w_sha != raw_weights_sha:
+            raise ValueError(
+                f"Refusing SAA export: weights file tampered for preset {name!r} "
+                f"(expected {raw_weights_sha[:12]}, got {actual_w_sha[:12]})"
+            )
+    raw_r_path = info.get("returns_path")
+    raw_r_sha = info.get("returns_sha256")
+    if raw_r_path is not None or raw_r_sha is not None:
+        if not isinstance(raw_r_path, str) or not raw_r_path.strip() or not isinstance(raw_r_sha, str) or not raw_r_sha.strip():
+            raise ValueError(
+                f"Refusing SAA export: preset {name!r} has incomplete or invalid returns_path/returns_sha256"
+            )
+        rp, rp_err = _resolve_contained_path(pp_file.parent, raw_r_path)
+        if rp_err is not None or rp is None:
+            raise ValueError(f"Refusing SAA export: preset {name!r}: {rp_err}")
+        if verify_hash:
+            if not rp.is_file():
+                raise ValueError(
+                    f"Refusing SAA export: returns file not found for preset {name!r}: {rp}"
+                )
+            try:
+                actual_r_sha = hashlib.sha256(rp.read_bytes()).hexdigest()
+            except OSError as exc:
+                raise ValueError(
+                    f"Refusing SAA export: unreadable returns file for preset {name!r}: {exc}"
+                ) from exc
+            if actual_r_sha != raw_r_sha:
+                raise ValueError(
+                    f"Refusing SAA export: returns file tampered for preset {name!r} "
+                    f"(expected {raw_r_sha[:12]}, got {actual_r_sha[:12]})"
+                )
+
+
 def export_saa_package(
     *,
     strategy_path: str | Path,
@@ -790,6 +861,7 @@ def export_saa_package(
                 raise ValueError(
                     f"Refusing SAA export: passport preset_results[{app_preset!r}].preset={declared_pname!r} mismatch"
                 )
+            _verify_preset_evidence(app_preset, raw_entry, pp_file, verify_hash=verify_hash)
     preset_res = _get_preset_result(passport, preset_obj.name)
     raw_weights_sha = preset_res.get("weights_sha256")
     if raw_weights_sha is not None and not isinstance(raw_weights_sha, str):
@@ -797,58 +869,6 @@ def export_saa_package(
             f"Passport preset_results[{preset_obj.name!r}].weights_sha256 must be str or null, "
             f"got {type(raw_weights_sha).__name__}"
         )
-    if not allow_draft:
-        if not isinstance(raw_weights_sha, str) or not raw_weights_sha.strip():
-            raise ValueError(
-                f"Refusing SAA export: passport preset_results[{preset_obj.name!r}] missing required weights_sha256"
-            )
-        raw_w_path = preset_res.get("weights_path")
-        if raw_w_path is not None and str(raw_w_path).strip():
-            wp, wp_err = _resolve_contained_path(pp_file.parent, str(raw_w_path))
-            if wp_err is not None or wp is None:
-                raise ValueError(f"Refusing SAA export: preset {preset_obj.name!r}: {wp_err}")
-            if verify_hash:
-                if not wp.is_file():
-                    raise ValueError(
-                        f"Refusing SAA export: weights file not found for preset {preset_obj.name!r}: {wp}"
-                    )
-                try:
-                    actual_w_sha = compute_weights_sha256(pd.read_parquet(wp))
-                except Exception as exc:
-                    raise ValueError(
-                        f"Refusing SAA export: unreadable/corrupt weights file for preset {preset_obj.name!r}: {exc}"
-                    ) from exc
-                if actual_w_sha != raw_weights_sha:
-                    raise ValueError(
-                        f"Refusing SAA export: weights file tampered for preset {preset_obj.name!r} "
-                        f"(expected {raw_weights_sha[:12]}, got {actual_w_sha[:12]})"
-                    )
-        raw_r_path = preset_res.get("returns_path")
-        raw_r_sha = preset_res.get("returns_sha256")
-        if raw_r_path is not None or raw_r_sha is not None:
-            if not isinstance(raw_r_path, str) or not raw_r_path.strip() or not isinstance(raw_r_sha, str) or not raw_r_sha.strip():
-                raise ValueError(
-                    f"Refusing SAA export: preset {preset_obj.name!r} has incomplete or invalid returns_path/returns_sha256"
-                )
-            rp, rp_err = _resolve_contained_path(pp_file.parent, raw_r_path)
-            if rp_err is not None or rp is None:
-                raise ValueError(f"Refusing SAA export: preset {preset_obj.name!r}: {rp_err}")
-            if verify_hash:
-                if not rp.is_file():
-                    raise ValueError(
-                        f"Refusing SAA export: returns file not found for preset {preset_obj.name!r}: {rp}"
-                    )
-                try:
-                    actual_r_sha = hashlib.sha256(rp.read_bytes()).hexdigest()
-                except OSError as exc:
-                    raise ValueError(
-                        f"Refusing SAA export: unreadable returns file for preset {preset_obj.name!r}: {exc}"
-                    ) from exc
-                if actual_r_sha != raw_r_sha:
-                    raise ValueError(
-                        f"Refusing SAA export: returns file tampered for preset {preset_obj.name!r} "
-                        f"(expected {raw_r_sha[:12]}, got {actual_r_sha[:12]})"
-                    )
     weights_sha256: str | None = raw_weights_sha
     raw_issued_at = passport.get("issued_at")
     if now_utc is not None:
