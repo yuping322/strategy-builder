@@ -31,7 +31,7 @@ import pprint
 import sys
 import textwrap
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -360,6 +360,17 @@ def _build_evidence_payload(
     if raw_verdict is not None and not isinstance(raw_verdict, str):
         raise ValueError(f"Passport verdict must be a string, got {type(raw_verdict).__name__}")
     verdict = "REJECT" if raw_verdict is None else raw_verdict
+    # Keep the evaluator's exact first input session. The CLI data_window is
+    # descriptive, and the first emitted weight can follow a long warmup.
+    replay = {}
+    if "history_start" in passport:
+        start = passport["history_start"]
+        try:
+            if not isinstance(start, str) or date.fromisoformat(start).isoformat() != start:
+                raise ValueError
+        except ValueError as exc:
+            raise ValueError("Invalid passport history_start, expected YYYY-MM-DD") from exc
+        replay["history_start"] = start
     return {
         "schema_version": "1.0",
         "strategy_id": card.strategy_id,
@@ -400,6 +411,7 @@ def _build_evidence_payload(
             "note": "Pure signal strategy from strategy-builder; no separate risk overlay attached.",
         },
         "upstream_passport": {
+            **replay,
             "schema_version": passport.get("schema_version", "strategy_passport/1.0"),
             "mode": passport.get("mode", "entrypoint"),
             "verdict": verdict,

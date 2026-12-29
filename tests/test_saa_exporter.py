@@ -140,6 +140,24 @@ def test_export_saa_pass_generates_compliant_three_file_bundle(tmp_path: Path) -
     assert evidence["logic_sha256"] == res.logic_sha256
 
 
+@pytest.mark.parametrize("start", ["2023-09-01", "2023-02-29", None, 20230901])
+def test_export_preserves_only_valid_passport_history_start(tmp_path: Path, start: object) -> None:
+    strategy, card = write_synthetic_strategy_fixture(tmp_path / "fixture")
+    path = _write_passport(tmp_path / "passport.json", strat_path=strategy, card_path=card)
+    payload = json.loads(path.read_text())
+    payload["history_start"] = start
+    payload["passport_sha256"] = compute_passport_sha256(payload)
+    path.write_text(json.dumps(payload))
+    args = dict(strategy_path=strategy, card_path=card, passport_path=path, output_dir=tmp_path)
+    if start == "2023-09-01":
+        result = export_saa_package(**args, data_window="2024-01-01..2026-01-01")
+        evidence = json.loads(result.evidence_json_path.read_text())
+        assert evidence["upstream_passport"]["history_start"] == start
+    else:
+        with pytest.raises(ValueError, match="history_start"):
+            export_saa_package(**args)
+
+
 def test_export_saa_blocks_hash_drift_and_expired_passport(tmp_path: Path) -> None:
     strat_py, card_yaml = write_synthetic_strategy_fixture(
         tmp_path / "fixture", strategy_id="quality_shareholder_return_v2"
