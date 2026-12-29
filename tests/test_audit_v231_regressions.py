@@ -68,7 +68,8 @@ def test_conditional_regime_five_route_contract_and_gate6_rule() -> None:
                     "gate6_pass": False,
                 },
             },
-        }
+        },
+        require_sha256=False,
     )
     assert manifest.factors["f_cond"].target_regimes == ("risk_off", "high_vol")
     assert manifest.factors["f_cond"].regime_affinity == 1
@@ -364,7 +365,7 @@ def test_round2_qdata_and_factor_bridge_tz_aware_and_dedupe(tmp_path: Path) -> N
             "presets": {"p1": {"tranche_divisor": 1, "params": {}}},
         }
     )
-    mf = load_factor_manifest({"schema_version": "factor_manifest/1.0", "factors": {"f1": {"route": "MAIN_POOL", "direction": -1, "best_horizon": 20, "gate6_pass": True}}})
+    mf = load_factor_manifest({"schema_version": "factor_manifest/1.0", "factor_evaluation_commit": "abcde12", "factors": {"f1": {"route": "MAIN_POOL", "direction": -1, "best_horizon": 20, "gate6_pass": True}}})
     fdf = pd.DataFrame(
         [
             {"date": "20260102", "symbol": "600000.SH", "f1": 2.0},
@@ -584,7 +585,7 @@ def test_round6_tz_parquet_factor_bridge_saa_preset_results_and_cli_errors(tmp_p
         }
     )
     mf = load_factor_manifest(
-        {"schema_version": "factor_manifest/1.0", "factors": {"f1": {"route": "MAIN_POOL", "direction": 1, "best_horizon": 20, "gate6_pass": True}}}
+        {"schema_version": "factor_manifest/1.0", "factor_evaluation_commit": "abcde12", "factors": {"f1": {"route": "MAIN_POOL", "direction": 1, "best_horizon": 20, "gate6_pass": True}}}
     )
     fdf = pd.DataFrame(
         [
@@ -757,9 +758,11 @@ def test_round8_yaml_malformed_bool_weights_na_symbol_string_bool_and_fail_close
     )
     mf = load_factor_manifest(
         {
+            "factor_evaluation_commit": "abcde12",
             "schema_version": "factor_manifest/1.1",
             "factors": {"f1": {"route": "MAIN_POOL", "direction": 1, "best_horizon": 20, "gate6_pass": True}},
-        }
+        },
+        require_sha256=False,
     )
     with pytest.raises(ValueError, match="missing/empty symbol"):
         apply_manifest_directions(
@@ -1097,9 +1100,11 @@ def test_round12_yaml_null_strings_mixed_schema_partitions_kwarg_ast_and_factor_
     )
     mf = load_factor_manifest(
         {
+            "factor_evaluation_commit": "abcde12",
             "schema_version": "factor_manifest/1.1",
             "factors": {"f1": {"route": "MAIN_POOL", "direction": 1, "best_horizon": 20, "gate6_pass": True}},
-        }
+        },
+        require_sha256=False,
     )
     dup_fdf = pd.DataFrame([["2026-06-01", "000001.SZ", 1.0, 2.0]], columns=["date", "symbol", "f1", "f1"])
     with pytest.raises(ValueError, match="duplicate columns"):
@@ -1122,7 +1127,8 @@ def test_round13_manifest_null_meta_string_numeric_qdata_null_verdict_and_doctor
             "eval_universe": None,
             "source_repo": None,
             "factors": {},
-        }
+        },
+        require_sha256=False,
     )
     assert mf.factor_compute_commit == ""
     assert mf.factor_evaluation_commit == ""
@@ -1281,7 +1287,7 @@ def test_round15_framework_yyyymmdd_bom_event_tranche_suspended_adj_doctor_and_d
         "\ufeff" + json.dumps({"schema_version": "factor_manifest/1.1", "factors": {}}),
         encoding="utf-8",
     )
-    mf = load_factor_manifest(bom_mf)
+    mf = load_factor_manifest(bom_mf, require_sha256=False)
     assert mf.schema_version == "factor_manifest/1.1"
 
     bom_dir = tmp_path / "bom_eval"
@@ -1376,7 +1382,7 @@ def test_round16_intraday_weight_norm_whitespace_dep_empty_factor_deps_and_qdata
     assert FactorDependency(factor_id="   ", usage="primary").validate() != []
 
     # 3. Standalone validate_card_against_manifest fails closed on empty factor_deps
-    mf = load_factor_manifest({"schema_version": "factor_manifest/1.1", "factors": {}})
+    mf = load_factor_manifest({"schema_version": "factor_manifest/1.1", "factors": {}}, require_sha256=False)
     bad_card = load_strategy_card(
         {
             "strategy_id": "empty_fdeps",
@@ -1533,9 +1539,11 @@ def test_round18_nonpositive_adj_prefix_symbol_neg_eps_bool_primitives_and_facto
     # 5. factor_bridge midnight normalization & same-day dedupe
     mf = load_factor_manifest(
         {
+            "factor_evaluation_commit": "abcde12",
             "schema_version": "factor_manifest/1.1",
             "factors": {"f1": {"route": "MAIN_POOL", "direction": 1, "best_horizon": 20, "gate6_pass": True}},
-        }
+        },
+        require_sha256=False,
     )
     card = load_strategy_card(
         {
@@ -1923,9 +1931,11 @@ def test_round26_safe_float_params_bool_numeric_column_scrub_and_bool_primary_fa
     )
     mf = load_factor_manifest(
         {
+            "factor_evaluation_commit": "abcde12",
             "schema_version": "factor_manifest/1.1",
             "factors": {"f1": {"route": "MAIN_POOL", "direction": -1, "best_horizon": 20, "gate6_pass": True}},
-        }
+        },
+        require_sha256=False,
     )
     with pytest.raises(ValueError, match="boolean dtype"):
         apply_manifest_directions(
@@ -1965,6 +1975,7 @@ def test_round27_object_bool_scrub_eval_ortho_scope_and_primitives_bool_guards(
     mf = load_factor_manifest(
         {
             "schema_version": "factor_manifest/1.1",
+            "factor_evaluation_commit": "abcde12",
             "factors": {
                 "f_main": {
                     "route": "MAIN_POOL",
@@ -1973,7 +1984,8 @@ def test_round27_object_bool_scrub_eval_ortho_scope_and_primitives_bool_guards(
                     "gate6_pass": True,
                 }
             },
-        }
+        },
+        require_sha256=False,
     )
     obj_bool_df = pd.DataFrame(
         {
@@ -2091,6 +2103,7 @@ def test_round28_bool_symbol_guards_and_manifest_strict_str() -> None:
     mf = load_factor_manifest(
         {
             "schema_version": "factor_manifest/1.1",
+            "factor_evaluation_commit": "abcde12",
             "factors": {
                 "f_main": {
                     "route": "MAIN_POOL",
@@ -2099,7 +2112,8 @@ def test_round28_bool_symbol_guards_and_manifest_strict_str() -> None:
                     "gate6_pass": True,
                 }
             },
-        }
+        },
+        require_sha256=False,
     )
     df_bs = pd.DataFrame(
         {

@@ -105,7 +105,9 @@ def _parse_eval_window(val: Any, fid: str) -> int | None:
     return days
 
 
-def load_factor_manifest(source: str | Path | dict[str, Any]) -> FactorManifest:
+def load_factor_manifest(
+    source: str | Path | dict[str, Any], *, require_sha256: bool | None = None
+) -> FactorManifest:
     if isinstance(source, (str, Path)):
         raw = json.loads(Path(source).read_text(encoding="utf-8-sig"))
     elif isinstance(source, dict):
@@ -160,6 +162,14 @@ def load_factor_manifest(source: str | Path | dict[str, Any]) -> FactorManifest:
                 f"Manifest factor entry {fid!r} has unsupported route={route!r}; "
                 f"allowed={ALLOWED_ROUTES}"
             )
+        if "eval_window_days" in info:
+            days = info["eval_window_days"]
+            if type(days) is not int or days < 1:
+                raise ValueError(f"Factor {fid!r} requires positive integer eval_window_days")
+        if info["route"] == "REGIME_SCOPED" or "valid_regime" in info:
+            label = _as_str(info.get("valid_regime"), "")
+            if not label.strip():
+                raise ValueError(f"Factor {fid!r} requires non-empty valid_regime")
         targets = info.get("target_regimes", [])
         if (
             not isinstance(targets, list)
@@ -183,7 +193,7 @@ def load_factor_manifest(source: str | Path | dict[str, Any]) -> FactorManifest:
             q_value=_opt_float(info.get("q_value")),
             gate7_retention=_opt_float(info.get("gate7_retention")),
         )
-    return FactorManifest(
+    manifest = FactorManifest(
         schema_version=schema_version,
         factor_compute_commit=_as_str(raw.get("factor_compute_commit"), ""),
         factor_evaluation_commit=_as_str(raw.get("factor_evaluation_commit"), ""),
@@ -193,6 +203,13 @@ def load_factor_manifest(source: str | Path | dict[str, Any]) -> FactorManifest:
         eval_universe=_as_str(raw.get("eval_universe"), ""),
         source_repo=_as_str(raw.get("source_repo"), ""),
     )
+    if require_sha256 is not None and not isinstance(require_sha256, bool):
+        raise TypeError("require_sha256 must be a bool or None")
+    if require_sha256 is None:
+        require_sha256 = schema_version == "factor_manifest/1.1"
+    if require_sha256 and not declared_sha:
+        raise ValueError("Manifest missing required manifest_sha256 digest")
+    return manifest
 
 
 def validate_card_against_manifest(
@@ -218,16 +235,21 @@ def validate_card_against_manifest(
         return ManifestValidationResult(
             passed=False,
             reasons=("signal_origin='factor' requires non-empty factor_deps",),
-            manifest_commit=manifest.factor_evaluation_commit or manifest.factor_compute_commit,
+            manifest_commit=manifest.factor_evaluation_commit.strip() or None,
         )
 
     reasons: list[str] = []
+    if not manifest.factor_evaluation_commit.strip():
+        reasons.append("Factor strategy requires a non-empty factor_evaluation_commit")
     for dep in card.factor_deps:
         entry = manifest.factors.get(dep.factor_id)
         if entry is None:
             reasons.append(
                 f"factor_id={dep.factor_id!r} not found in admitted_factors_manifest.json"
             )
+            continue
+        if entry.route == "REGIME_SCOPED" and dep.usage == "primary":
+            reasons.append(f"factor_id={dep.factor_id!r} REGIME_SCOPED is historical only")
             continue
         if entry.route == "CONDITIONAL_REGIME" and not entry.target_regimes:
             reasons.append(f"factor_id={dep.factor_id!r} has no target_regimes")
@@ -251,5 +273,5 @@ def validate_card_against_manifest(
     return ManifestValidationResult(
         passed=len(reasons) == 0,
         reasons=tuple(reasons),
-        manifest_commit=manifest.factor_evaluation_commit or manifest.factor_compute_commit,
+        manifest_commit=manifest.factor_evaluation_commit.strip() or None,
     )

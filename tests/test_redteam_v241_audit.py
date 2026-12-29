@@ -274,7 +274,7 @@ def test_bug08_and_bug09_fail_closed_abnormal_inputs_and_readonly_dir(tmp_path: 
         tmp_path / "fix", strategy_id="factor_fail_closed"
     )
     card = load_strategy_card(card_yaml)
-    empty_mf = load_factor_manifest({"schema_version": "factor_manifest/1.1", "factors": {}})
+    empty_mf = load_factor_manifest({"schema_version": "factor_manifest/1.1", "factors": {}}, require_sha256=False)
     val_res = validate_card_against_manifest(card, empty_mf)
     assert val_res.passed is False
     assert any("not found in admitted_factors_manifest.json" in r for r in val_res.reasons)
