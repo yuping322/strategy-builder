@@ -108,8 +108,8 @@ def write_synthetic_factor_manifest(path: Path) -> Path:
     """Write a valid factor_manifest/1.0 JSON covering MAIN_POOL and GATE_ONLY factors."""
     payload = {
         "schema_version": "factor_manifest/1.0",
-        "factor_compute_commit": "2d3e3dd_test",
-        "factor_evaluation_commit": "8f0fbed_test",
+        "factor_compute_commit": "2d3e3dd",
+        "factor_evaluation_commit": "8f0fbed",
         "generated_at": "2026-12-22T00:00:00Z",
         "factors": {
             "fc_quality_stability_60d": {

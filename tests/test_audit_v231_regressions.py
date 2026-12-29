@@ -44,6 +44,8 @@ def test_conditional_regime_five_route_contract_and_gate6_rule() -> None:
     assert "CONDITIONAL_REGIME" in ALLOWED_ROUTES
     manifest = load_factor_manifest(
         {
+            "factor_compute_commit": "ca893e4",
+            "generated_at": "2026-12-27T00:00:00Z",
             "schema_version": "factor_manifest/1.1",
             "factor_evaluation_commit": "d4dc14c",
             "factors": {
@@ -115,6 +117,9 @@ def test_manifest_rejects_float_truncation_and_bool_direction() -> None:
         with pytest.raises(ValueError, match="invalid direction"):
             load_factor_manifest(
                 {
+                    "factor_compute_commit": "ca893e4",
+                    "factor_evaluation_commit": "abcde12",
+                    "generated_at": "2026-12-27T00:00:00Z",
                     "schema_version": "factor_manifest/1.0",
                     "factors": {"f1": {"route": "MAIN_POOL", "direction": bad_dir}},
                 }
@@ -365,7 +370,7 @@ def test_round2_qdata_and_factor_bridge_tz_aware_and_dedupe(tmp_path: Path) -> N
             "presets": {"p1": {"tranche_divisor": 1, "params": {}}},
         }
     )
-    mf = load_factor_manifest({"schema_version": "factor_manifest/1.0", "factor_evaluation_commit": "abcde12", "factors": {"f1": {"route": "MAIN_POOL", "direction": -1, "best_horizon": 20, "gate6_pass": True}}})
+    mf = load_factor_manifest({"factor_compute_commit": "ca893e4", "generated_at": "2026-12-27T00:00:00Z", "schema_version": "factor_manifest/1.0", "factor_evaluation_commit": "abcde12", "factors": {"f1": {"route": "MAIN_POOL", "direction": -1, "best_horizon": 20, "gate6_pass": True}}})
     fdf = pd.DataFrame(
         [
             {"date": "20260102", "symbol": "600000.SH", "f1": 2.0},
@@ -585,7 +590,7 @@ def test_round6_tz_parquet_factor_bridge_saa_preset_results_and_cli_errors(tmp_p
         }
     )
     mf = load_factor_manifest(
-        {"schema_version": "factor_manifest/1.0", "factor_evaluation_commit": "abcde12", "factors": {"f1": {"route": "MAIN_POOL", "direction": 1, "best_horizon": 20, "gate6_pass": True}}}
+        {"factor_compute_commit": "ca893e4", "generated_at": "2026-12-27T00:00:00Z", "schema_version": "factor_manifest/1.0", "factor_evaluation_commit": "abcde12", "factors": {"f1": {"route": "MAIN_POOL", "direction": 1, "best_horizon": 20, "gate6_pass": True}}}
     )
     fdf = pd.DataFrame(
         [
@@ -758,6 +763,8 @@ def test_round8_yaml_malformed_bool_weights_na_symbol_string_bool_and_fail_close
     )
     mf = load_factor_manifest(
         {
+            "factor_compute_commit": "ca893e4",
+            "generated_at": "2026-12-27T00:00:00Z",
             "factor_evaluation_commit": "abcde12",
             "schema_version": "factor_manifest/1.1",
             "factors": {"f1": {"route": "MAIN_POOL", "direction": 1, "best_horizon": 20, "gate6_pass": True}},
@@ -882,6 +889,9 @@ def test_round9_ast_docstring_strip_bool_gate6_float_date_dup_cols_and_nan_caps(
     with pytest.raises(ValueError, match="non-boolean gate6_pass"):
         load_factor_manifest(
             {
+                "factor_compute_commit": "ca893e4",
+                "factor_evaluation_commit": "abcde12",
+                "generated_at": "2026-12-27T00:00:00Z",
                 "schema_version": "factor_manifest/1.1",
                 "factors": {
                     "f1": {"route": "MAIN_POOL", "direction": 1, "best_horizon": 20, "gate6_pass": "false"}
@@ -1032,6 +1042,9 @@ def test_round11_mixed_date_formats_docstring_injection_blank_regime_doctor_utf8
     # 3. manifest_loader strips blank target_regimes string
     with pytest.raises(ValueError, match="target_regimes"):
         load_factor_manifest({
+                                 "factor_compute_commit": "ca893e4",
+                                 "factor_evaluation_commit": "abcde12",
+                                 "generated_at": "2026-12-27T00:00:00Z",
             "schema_version": "factor_manifest/1.1",
             "factors": {"f1": {"route": "CONDITIONAL_REGIME", "direction": 1,
                                "best_horizon": 20, "gate6_pass": True, "target_regimes": "   "}},
@@ -1100,6 +1113,8 @@ def test_round12_yaml_null_strings_mixed_schema_partitions_kwarg_ast_and_factor_
     )
     mf = load_factor_manifest(
         {
+            "factor_compute_commit": "ca893e4",
+            "generated_at": "2026-12-27T00:00:00Z",
             "factor_evaluation_commit": "abcde12",
             "schema_version": "factor_manifest/1.1",
             "factors": {"f1": {"route": "MAIN_POOL", "direction": 1, "best_horizon": 20, "gate6_pass": True}},
@@ -1117,22 +1132,22 @@ def test_round13_manifest_null_meta_string_numeric_qdata_null_verdict_and_doctor
     from strategy_builder.qdata_bridge import load_qdata_market_panel
     from strategy_builder.saa_exporter import export_saa_package
 
-    # 1. manifest_loader JSON null metadata never coerces to literal "None"
+    # Missing origin may not be recovered by disabling digest checks.
+    with pytest.raises(ValueError, match="provenance"):
+        load_factor_manifest(
+            {
+                "schema_version": "factor_manifest/1.1",
+                "factor_compute_commit": None,
+                "factor_evaluation_commit": None,
+                "generated_at": None,
+                "factors": {},
+            },
+            require_sha256=False,
+        )
     mf = load_factor_manifest(
-        {
-            "schema_version": "factor_manifest/1.1",
-            "factor_compute_commit": None,
-            "factor_evaluation_commit": None,
-            "generated_at": None,
-            "eval_universe": None,
-            "source_repo": None,
-            "factors": {},
-        },
+        {"factor_compute_commit": "ca893e4", "factor_evaluation_commit": "abcde12", "generated_at": "2026-12-27T00:00:00Z", "schema_version": "factor_manifest/1.1", "eval_universe": None, "source_repo": None, "factors": {}},
         require_sha256=False,
     )
-    assert mf.factor_compute_commit == ""
-    assert mf.factor_evaluation_commit == ""
-    assert mf.generated_at == ""
     assert mf.eval_universe == ""
     assert mf.source_repo == ""
 
@@ -1284,7 +1299,7 @@ def test_round15_framework_yyyymmdd_bom_event_tranche_suspended_adj_doctor_and_d
     # 3. UTF-8 BOM across manifest JSON, passport JSON, card YAML, and strategy.py
     bom_mf = tmp_path / "bom_manifest.json"
     bom_mf.write_text(
-        "\ufeff" + json.dumps({"schema_version": "factor_manifest/1.1", "factors": {}}),
+        "\ufeff" + json.dumps({"factor_compute_commit": "ca893e4", "factor_evaluation_commit": "abcde12", "generated_at": "2026-12-27T00:00:00Z", "schema_version": "factor_manifest/1.1", "factors": {}}),
         encoding="utf-8",
     )
     mf = load_factor_manifest(bom_mf, require_sha256=False)
@@ -1382,7 +1397,7 @@ def test_round16_intraday_weight_norm_whitespace_dep_empty_factor_deps_and_qdata
     assert FactorDependency(factor_id="   ", usage="primary").validate() != []
 
     # 3. Standalone validate_card_against_manifest fails closed on empty factor_deps
-    mf = load_factor_manifest({"schema_version": "factor_manifest/1.1", "factors": {}}, require_sha256=False)
+    mf = load_factor_manifest({"factor_compute_commit": "ca893e4", "factor_evaluation_commit": "abcde12", "generated_at": "2026-12-27T00:00:00Z", "schema_version": "factor_manifest/1.1", "factors": {}}, require_sha256=False)
     bad_card = load_strategy_card(
         {
             "strategy_id": "empty_fdeps",
@@ -1539,6 +1554,8 @@ def test_round18_nonpositive_adj_prefix_symbol_neg_eps_bool_primitives_and_facto
     # 5. factor_bridge midnight normalization & same-day dedupe
     mf = load_factor_manifest(
         {
+            "factor_compute_commit": "ca893e4",
+            "generated_at": "2026-12-27T00:00:00Z",
             "factor_evaluation_commit": "abcde12",
             "schema_version": "factor_manifest/1.1",
             "factors": {"f1": {"route": "MAIN_POOL", "direction": 1, "best_horizon": 20, "gate6_pass": True}},
@@ -1880,11 +1897,14 @@ def test_round25_manifest_bool_and_nan_sha_strategy_nonfinite_int_params_and_tem
     # 1. manifest_loader bool string rejection & allow_nan=False in compute_manifest_sha256
     with pytest.raises(ValueError, match="Expected string value, got boolean"):
         load_factor_manifest(
-            {"schema_version": "factor_manifest/1.1", "factor_evaluation_commit": True, "factors": {}}
+            {"factor_compute_commit": "ca893e4", "generated_at": "2026-12-27T00:00:00Z", "schema_version": "factor_manifest/1.1", "factor_evaluation_commit": True, "factors": {}}
         )
     with pytest.raises(ValueError, match="Expected string value, got boolean"):
         load_factor_manifest(
             {
+                "factor_compute_commit": "ca893e4",
+                "factor_evaluation_commit": "abcde12",
+                "generated_at": "2026-12-27T00:00:00Z",
                 "schema_version": "factor_manifest/1.1",
                 "factors": {"f1": {"route": "MAIN_POOL", "direction": 1, "best_horizon": 20, "gate6_pass": True, "valid_regime": True}},
             }
@@ -1931,6 +1951,8 @@ def test_round26_safe_float_params_bool_numeric_column_scrub_and_bool_primary_fa
     )
     mf = load_factor_manifest(
         {
+            "factor_compute_commit": "ca893e4",
+            "generated_at": "2026-12-27T00:00:00Z",
             "factor_evaluation_commit": "abcde12",
             "schema_version": "factor_manifest/1.1",
             "factors": {"f1": {"route": "MAIN_POOL", "direction": -1, "best_horizon": 20, "gate6_pass": True}},
@@ -1974,6 +1996,8 @@ def test_round27_object_bool_scrub_eval_ortho_scope_and_primitives_bool_guards(
     )
     mf = load_factor_manifest(
         {
+            "factor_compute_commit": "ca893e4",
+            "generated_at": "2026-12-27T00:00:00Z",
             "schema_version": "factor_manifest/1.1",
             "factor_evaluation_commit": "abcde12",
             "factors": {
@@ -2102,6 +2126,8 @@ def test_round28_bool_symbol_guards_and_manifest_strict_str() -> None:
     )
     mf = load_factor_manifest(
         {
+            "factor_compute_commit": "ca893e4",
+            "generated_at": "2026-12-27T00:00:00Z",
             "schema_version": "factor_manifest/1.1",
             "factor_evaluation_commit": "abcde12",
             "factors": {
@@ -2129,6 +2155,9 @@ def test_round28_bool_symbol_guards_and_manifest_strict_str() -> None:
     with pytest.raises(ValueError, match="Expected string"):
         load_factor_manifest(
             {
+                "factor_compute_commit": "ca893e4",
+                "factor_evaluation_commit": "abcde12",
+                "generated_at": "2026-12-27T00:00:00Z",
                 "schema_version": "factor_manifest/1.1",
                 "factors": {
                     "f_main": {
@@ -2365,6 +2394,9 @@ def test_round32_safe_identifier_family_id_and_manifest_strict_fields(
         with pytest.raises(ValueError, match="target_regimes"):
             load_factor_manifest(
                 {
+                    "factor_compute_commit": "ca893e4",
+                    "factor_evaluation_commit": "abcde12",
+                    "generated_at": "2026-12-27T00:00:00Z",
                     "schema_version": "factor_manifest/1.1",
                     "factors": {
                         "f1": {
@@ -2381,6 +2413,9 @@ def test_round32_safe_identifier_family_id_and_manifest_strict_fields(
         with pytest.raises(ValueError, match="eval_window_days"):
             load_factor_manifest(
                 {
+                    "factor_compute_commit": "ca893e4",
+                    "factor_evaluation_commit": "abcde12",
+                    "generated_at": "2026-12-27T00:00:00Z",
                     "schema_version": "factor_manifest/1.1",
                     "factors": {
                         "f1": {
@@ -2397,6 +2432,9 @@ def test_round32_safe_identifier_family_id_and_manifest_strict_fields(
         with pytest.raises(ValueError, match="Expected string value"):
             load_factor_manifest(
                 {
+                    "factor_compute_commit": "ca893e4",
+                    "factor_evaluation_commit": "abcde12",
+                    "generated_at": "2026-12-27T00:00:00Z",
                     "schema_version": "factor_manifest/1.1",
                     "manifest_sha256": bad_sha,
                     "factors": {},
@@ -2419,6 +2457,9 @@ def test_round33_route_bare_str_and_saa_identifier_guards(tmp_path: Path) -> Non
     with pytest.raises(ValueError, match="unsupported route"):
         load_factor_manifest(
             {
+                "factor_compute_commit": "ca893e4",
+                "factor_evaluation_commit": "abcde12",
+                "generated_at": "2026-12-27T00:00:00Z",
                 "schema_version": "factor_manifest/1.0",
                 "factors": {
                     "f1": {"route": "BOGUS_ROUTE", "direction": 1, "best_horizon": 20, "gate6_pass": True}
@@ -2557,6 +2598,9 @@ def test_round34_card_invariants_manifest_fid_and_eval_args() -> None:
         with pytest.raises(ValueError, match="factor_id must be a non-empty string"):
             load_factor_manifest(
                 {
+                    "factor_compute_commit": "ca893e4",
+                    "factor_evaluation_commit": "abcde12",
+                    "generated_at": "2026-12-27T00:00:00Z",
                     "schema_version": "factor_manifest/1.0",
                     "factors": {bad_fid: {"route": "MAIN_POOL", "direction": 1, "best_horizon": 20, "gate6_pass": True}},  # type: ignore[dict-item]
                 }

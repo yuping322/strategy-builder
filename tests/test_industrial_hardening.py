@@ -99,6 +99,8 @@ def test_factor_bridge_direction_locking_and_pit_slicing(tmp_path: Path) -> None
     card = load_strategy_card(card_yaml)
     mf = load_factor_manifest(
         {
+            "factor_compute_commit": "ca893e4",
+            "generated_at": "2026-12-27T00:00:00Z",
             "schema_version": "factor_manifest/1.0",
             "factor_evaluation_commit": "8f0fbed",
             "factors": {

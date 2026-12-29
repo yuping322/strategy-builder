@@ -274,13 +274,16 @@ def test_bug08_and_bug09_fail_closed_abnormal_inputs_and_readonly_dir(tmp_path: 
         tmp_path / "fix", strategy_id="factor_fail_closed"
     )
     card = load_strategy_card(card_yaml)
-    empty_mf = load_factor_manifest({"schema_version": "factor_manifest/1.1", "factors": {}}, require_sha256=False)
+    empty_mf = load_factor_manifest({"factor_compute_commit": "ca893e4", "factor_evaluation_commit": "abcde12", "generated_at": "2026-12-27T00:00:00Z", "schema_version": "factor_manifest/1.1", "factors": {}}, require_sha256=False)
     val_res = validate_card_against_manifest(card, empty_mf)
     assert val_res.passed is False
     assert any("not found in admitted_factors_manifest.json" in r for r in val_res.reasons)
 
     # 4. Tampered manifest SHA-256 fails closed
     raw_mf: dict[str, object] = {
+                                    "factor_compute_commit": "ca893e4",
+                                    "factor_evaluation_commit": "abcde12",
+                                    "generated_at": "2026-12-27T00:00:00Z",
         "schema_version": "factor_manifest/1.1",
         "factors": {
             "f_quality": {"route": "MAIN_POOL", "direction": 1, "best_horizon": 20, "gate6_pass": True}
