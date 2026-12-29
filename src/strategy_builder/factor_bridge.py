@@ -96,7 +96,7 @@ def apply_manifest_directions(
                 gate_cols.append(fid)
 
     out = (
-        out.sort_values(["symbol", "date"])
+        out.sort_values(["symbol", "date"], kind="mergesort")
         .drop_duplicates(subset=["symbol", "date"], keep="last")
         .reset_index(drop=True)
     )

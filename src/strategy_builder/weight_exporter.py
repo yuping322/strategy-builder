@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 import pyarrow as pa
@@ -34,11 +36,17 @@ def export_target_weights(
     strategy_id: str,
     preset_name: str,
     output_dir: str | Path,
+    max_single_stock_weight: float | None = None,
+    valid_dates: Sequence[Any] | pd.Series | pd.Index | None = None,
 ) -> ExportedWeightsArtifact:
     """Validate and atomically write target weights to ZSTD Parquet with SHA-256 checksum."""
     if not is_safe_identifier(strategy_id) or not is_safe_identifier(preset_name):
         raise ValueError(f"Unsafe path identifier in {strategy_id!r}:{preset_name!r}")
-    norm, errs = validate_target_weights_frame(df)
+    norm, errs = validate_target_weights_frame(
+        df,
+        max_single_stock_weight=max_single_stock_weight,
+        valid_dates=valid_dates,
+    )
     if errs:
         raise ValueError(
             f"Refusing to export invalid target weights for {strategy_id}:{preset_name}: {errs}"

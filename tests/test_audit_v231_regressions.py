@@ -235,22 +235,37 @@ def test_round2_saa_fail_closed_and_importlib_alias_blocked(tmp_path: Path) -> N
     alias_bypass = "from importlib import import_module as im\nm = im('akshare')\n"
     assert verify_zero_external_dependencies(alias_bypass, filename="alias.py") != []
 
-    from strategy_builder.saa_exporter import export_saa_package
+    from strategy_builder.saa_exporter import (
+        compute_logic_sha256_from_source,
+        compute_passport_sha256,
+        export_saa_package,
+    )
+
+    src = (obj04 / "strategy.py").read_text(encoding="utf-8")
+    card = load_strategy_card(obj04 / "card.yaml")
+
+    def _signed_r2(extra: dict[str, object]) -> str:
+        base: dict[str, object] = {
+            "schema_version": "strategy_passport/1.0",
+            "mode": "entrypoint",
+            "verdict": "PASS",
+            "strategy_id": card.strategy_id,
+            "family_id": card.effective_family_id,
+            "track": card.track,
+            "version": card.version,
+            "manifest_commit": "8f0fbed",
+            "trial_count": 1,
+            "approved_presets": ["standard_20"],
+            "preset_results": {"standard_20": {"preset": "standard_20", "passed": True, "weights_sha256": "a" * 64}},
+            "issued_at": "2026-12-22T00:00:00+00:00",
+        }
+        base.update(extra)
+        base["passport_sha256"] = compute_passport_sha256(base)
+        return json.dumps(base)
 
     # Missing logic_sha256 must fail closed when verify_hash=True
     pp_no_sha = tmp_path / "no_sha.json"
-    pp_no_sha.write_text(
-        json.dumps(
-            {
-                "schema_version": "strategy_passport/1.0",
-                "verdict": "PASS",
-                "strategy_id": "quality_shareholder_return_v2",
-                "approved_presets": ["standard_20"],
-                "expires_at": "2099-01-01T00:00:00+00:00",
-            }
-        ),
-        encoding="utf-8",
-    )
+    pp_no_sha.write_text(_signed_r2({"expires_at": "2099-01-01T00:00:00+00:00"}), encoding="utf-8")
     with pytest.raises(ValueError, match="missing required logic_sha256"):
         export_saa_package(
             strategy_path=obj04 / "strategy.py",
@@ -261,21 +276,9 @@ def test_round2_saa_fail_closed_and_importlib_alias_blocked(tmp_path: Path) -> N
         )
 
     # Missing expires_at must fail closed when verify_expiry=True
-    from strategy_builder.saa_exporter import compute_logic_sha256_from_source
-
-    src = (obj04 / "strategy.py").read_text(encoding="utf-8")
-    card = load_strategy_card(obj04 / "card.yaml")
     pp_no_exp = tmp_path / "no_exp.json"
     pp_no_exp.write_text(
-        json.dumps(
-            {
-                "schema_version": "strategy_passport/1.0",
-                "verdict": "PASS",
-                "strategy_id": "quality_shareholder_return_v2",
-                "approved_presets": ["standard_20"],
-                "logic_sha256": compute_logic_sha256_from_source(src, card),
-            }
-        ),
+        _signed_r2({"logic_sha256": compute_logic_sha256_from_source(src, card)}),
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="missing required expires_at"):
@@ -777,6 +780,8 @@ def test_round8_yaml_malformed_bool_weights_na_symbol_string_bool_and_fail_close
     pp_no_sid.write_text(
         json.dumps(
             {
+                "schema_version": "strategy_passport/1.0",
+                "mode": "entrypoint",
                 "verdict": "PASS",
                 "approved_presets": ["standard_20"],
                 "logic_sha256": sha04,
@@ -797,7 +802,12 @@ def test_round8_yaml_malformed_bool_weights_na_symbol_string_bool_and_fail_close
     pp_str_ap.write_text(
         json.dumps(
             {
+                "schema_version": "strategy_passport/1.0",
+                "mode": "entrypoint",
                 "strategy_id": c04.strategy_id,
+                "family_id": c04.effective_family_id,
+                "track": c04.track,
+                "version": c04.version,
                 "verdict": "PASS",
                 "approved_presets": "standard_20",
                 "logic_sha256": sha04,
@@ -960,11 +970,20 @@ def test_round10_naive_now_utc_rfc_evidence_mixed_tz_pruned_panel_and_zero_rebal
         '"preset_results": {"standard_20": {"passed": true, "nw_tstat": NaN}}}',
         encoding="utf-8",
     )
+    with pytest.raises(ValueError, match="Non-standard JSON constant"):
+        export_saa_package(
+            strategy_path=obj04 / "strategy.py",
+            card_path=obj04 / "card.yaml",
+            passport_path=pp,
+            output_dir=tmp_path / "out_r10_strict",
+            now_utc=datetime(2026, 12, 22, 12, 0, 0),
+        )
     res = export_saa_package(
         strategy_path=obj04 / "strategy.py",
         card_path=obj04 / "card.yaml",
         passport_path=pp,
         output_dir=tmp_path / "out_r10",
+        allow_draft=True,
         now_utc=datetime(2026, 12, 22, 12, 0, 0),
     )
     ev_text = res.evidence_json_path.read_text(encoding="utf-8")
@@ -2232,9 +2251,15 @@ def test_round31_passport_preset_results_and_strict_schema_guards(
 
     base_pp: dict[str, object] = {
         "schema_version": "strategy_passport/1.0",
+        "mode": "entrypoint",
         "strategy_id": "test_saa_r31",
+        "family_id": "test_saa_r31",
+        "track": "low_freq",
+        "version": "1.0.0",
+        "trial_count": 1,
         "verdict": "PASS",
         "approved_presets": ["base"],
+        "issued_at": "2026-12-22T00:00:00Z",
         "expires_at": "2099-01-01T00:00:00Z",
     }
 
@@ -2264,7 +2289,7 @@ def test_round31_passport_preset_results_and_strict_schema_guards(
 
     # 4. Non-string approved_presets entries rejected
     pp_bad_app = _write_pp("pp_bad_app", {**base_pp, "approved_presets": [True, 123]})
-    with pytest.raises(ValueError, match="must all be strings"):
+    with pytest.raises(ValueError, match="must all be non-empty strings"):
         export_saa_package(
             strategy_path=strat_p, card_path=card_p, passport_path=pp_bad_app,
             output_dir=tmp_path / "o4", verify_hash=False,
@@ -2583,19 +2608,31 @@ def test_round36_doctor_qdata_colab_bare_str_and_saa_passport_types(tmp_path: Pa
     c04 = load_strategy_card(obj04 / "card.yaml")
     sha04 = compute_logic_sha256_from_source((obj04 / "strategy.py").read_text(encoding="utf-8"), c04)
 
+    from strategy_builder.saa_exporter import compute_passport_sha256
+
+    def _r36_pp(overrides: dict[str, object]) -> str:
+        base: dict[str, object] = {
+            "schema_version": "strategy_passport/1.0",
+            "mode": "entrypoint",
+            "strategy_id": c04.strategy_id,
+            "family_id": c04.effective_family_id,
+            "track": c04.track,
+            "version": c04.version,
+            "manifest_commit": "8f0fbed",
+            "trial_count": 1,
+            "verdict": "PASS",
+            "approved_presets": ["standard_20"],
+            "preset_results": {"standard_20": {"preset": "standard_20", "passed": True, "weights_sha256": "a" * 64}},
+            "logic_sha256": sha04,
+            "issued_at": "2026-12-22T00:00:00Z",
+            "expires_at": "2099-01-01T00:00:00Z",
+        }
+        base.update(overrides)
+        base["passport_sha256"] = compute_passport_sha256(base)
+        return json.dumps(base)
+
     pp_bad_sha = tmp_path / "pp_bad_sha.json"
-    pp_bad_sha.write_text(
-        json.dumps(
-            {
-                "strategy_id": c04.strategy_id,
-                "verdict": "PASS",
-                "approved_presets": ["standard_20"],
-                "logic_sha256": True,
-                "expires_at": "2099-01-01T00:00:00Z",
-            }
-        ),
-        encoding="utf-8",
-    )
+    pp_bad_sha.write_text(_r36_pp({"logic_sha256": True}), encoding="utf-8")
     with pytest.raises(ValueError, match="missing required logic_sha256"):
         export_saa_package(
             strategy_path=obj04 / "strategy.py",
@@ -2605,18 +2642,7 @@ def test_round36_doctor_qdata_colab_bare_str_and_saa_passport_types(tmp_path: Pa
         )
 
     pp_bad_exp = tmp_path / "pp_bad_exp.json"
-    pp_bad_exp.write_text(
-        json.dumps(
-            {
-                "strategy_id": c04.strategy_id,
-                "verdict": "PASS",
-                "approved_presets": ["standard_20"],
-                "logic_sha256": sha04,
-                "expires_at": 12345,
-            }
-        ),
-        encoding="utf-8",
-    )
+    pp_bad_exp.write_text(_r36_pp({"expires_at": 12345}), encoding="utf-8")
     with pytest.raises(ValueError, match="missing required expires_at"):
         export_saa_package(
             strategy_path=obj04 / "strategy.py",
@@ -2627,16 +2653,7 @@ def test_round36_doctor_qdata_colab_bare_str_and_saa_passport_types(tmp_path: Pa
 
     pp_bad_wsha = tmp_path / "pp_bad_wsha.json"
     pp_bad_wsha.write_text(
-        json.dumps(
-            {
-                "strategy_id": c04.strategy_id,
-                "verdict": "PASS",
-                "approved_presets": ["standard_20"],
-                "logic_sha256": sha04,
-                "expires_at": "2099-01-01T00:00:00Z",
-                "preset_results": {"standard_20": {"passed": True, "weights_sha256": 999}},
-            }
-        ),
+        _r36_pp({"preset_results": {"standard_20": {"preset": "standard_20", "passed": True, "weights_sha256": 999}}}),
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="weights_sha256 must be str or null"):

@@ -14,6 +14,7 @@ import pandas as pd
 
 from ._qdata_snapshot import open_snapshot, publication, query_frame
 from .contract import _normalize_weights_date_col as _normalize_date_col
+from .contract import canonicalize_a_share_symbol
 
 ENV_QDATA_ROOT = "QDATA_ROOT"
 ENV_QDATA_MARKET_DATA_DIR = "QDATA_MARKET_DATA_DIR"
@@ -33,6 +34,7 @@ def resolve_qdata_root(qdata_root: str | Path | None = None) -> Path | None:
     return None
 LAKE_SUBDIRS = ("", "daily", "quarterly", "meta", "event", "macro")
 _SYMBOL_COL_CANDIDATES = ("symbol", "ts_code", "stock_code", "etf_code", "index_code")
+_PIT_DATE_COLS: tuple[str, ...] = ("ann_date", "f_ann_date", "publish_date", "disclosure_date", "known_at")
 _YM_RE = re.compile(r"(?:^|[^0-9])(19\d{2}|20\d{2})[_-](0[1-9]|1[0-2])(?:[^0-9]|$)")
 _YQ_RE = re.compile(r"(?:^|[^0-9])(19\d{2}|20\d{2})[_-]Q([1-4])(?:[^0-9]|$)", re.IGNORECASE)
 _YEAR_RE = re.compile(r"(?:^|[^0-9])(19\d{2}|20\d{2})(?:[^0-9]|$)")
@@ -40,42 +42,6 @@ _YEAR_RE = re.compile(r"(?:^|[^0-9])(19\d{2}|20\d{2})(?:[^0-9]|$)")
 
 class QDataLakeError(FileNotFoundError):
     """Raised when qdata root or required market_data table cannot be located."""
-
-
-def canonicalize_a_share_symbol(raw: object) -> str:
-    """Normalize symbol formats into canonical '<6-digit>.SH/.SZ/.BJ' (aligned with qdata v2 or legacy Parquet)."""
-    if raw is None or raw is pd.NA or raw is pd.NaT or isinstance(raw, bool):
-        return ""
-    if isinstance(raw, float) and np.isnan(raw):
-        return ""
-    try:
-        if bool(pd.isna(raw)):
-            return ""
-    except (TypeError, ValueError):
-        pass
-    s = str(raw).strip().upper()
-    if not s:
-        return s
-    if s.endswith(".XSHG"):
-        return f"{s[:-5]}.SH"
-    if s.endswith(".XSHE"):
-        return f"{s[:-5]}.SZ"
-    if s.endswith(".BJSE"):
-        return f"{s[:-5]}.BJ"
-    if "." in s:
-        left, right = s.split(".", 1)
-        if left in {"SH", "SZ", "BJ"} and right.isdigit():
-            return f"{right}.{left}"
-        return s
-    if len(s) == 8 and s[:2] in {"SH", "SZ", "BJ"} and s[2:].isdigit():
-        return f"{s[2:]}.{s[:2]}"
-    if s.isdigit() and len(s) == 6:
-        if s.startswith(("6", "5", "90")):
-            return f"{s}.SH"
-        if s.startswith(("8", "4", "92")):
-            return f"{s}.BJ"
-        return f"{s}.SZ"
-    return s
 
 
 def _resolve_table_dir(qdata_root: Path, table_name: str) -> Path:
@@ -297,6 +263,7 @@ def load_qdata_table(
     root = Path(resolved)
 
     proj_cols: list[str] | None = None
+    requested_cols_set: set[str] | None = None
     if columns is not None:
         if isinstance(columns, (str, bytes)):
             raise ValueError(
@@ -305,9 +272,11 @@ def load_qdata_table(
         col_list = list(columns)
         if not all(isinstance(c, str) for c in col_list):
             raise ValueError("columns entries must all be strings")
+        requested_cols_set = set(col_list)
+        extra_pit = _PIT_DATE_COLS if as_of_ts is not None else ()
         proj_cols = list(
             dict.fromkeys(
-                [*col_list, *_SYMBOL_COL_CANDIDATES, "date", "trade_date"]
+                [*col_list, *_SYMBOL_COL_CANDIDATES, "date", "trade_date", *extra_pit]
             )
         )
 
@@ -357,6 +326,18 @@ def load_qdata_table(
             non_empty = [p for p in parts if not p.empty]
             df = pd.concat(non_empty, ignore_index=True) if non_empty else parts[0]
 
+    legacy_pit_filtered = False
+    if as_of_ts is not None and not pit_enforced:
+        for pit_col in _PIT_DATE_COLS:
+            if pit_col in df.columns:
+                pit_ts = _normalize_date_col(df[pit_col])
+                df = df[pit_ts.notna() & (pit_ts <= as_of_ts)]
+                legacy_pit_filtered = True
+        if requested_cols_set is not None:
+            drop_helper = [c for c in _PIT_DATE_COLS if c in df.columns and c not in requested_cols_set]
+            if drop_helper:
+                df = df.drop(columns=drop_helper)
+
     if "date" in df.columns:
         if start_ts is not None:
             df = df[df["date"] >= start_ts]
@@ -364,7 +345,7 @@ def load_qdata_table(
             df = df[df["date"] <= end_ts]
         if as_of_ts is not None:
             df = df[df["date"] <= as_of_ts]
-    elif as_of_ts is not None and not df.empty and not pit_enforced:
+    elif as_of_ts is not None and not df.empty and not pit_enforced and not legacy_pit_filtered:
         raise QDataLakeError(
             f"qdata table {table_name!r} missing required 'date' column for PIT as_of={as_of!r}"
         )
@@ -482,7 +463,7 @@ def load_qdata_market_panel(
         df["industry"] = "ETF" if "etf" in table_name.lower() else "UNKNOWN"
 
     df = (
-        df.sort_values(["symbol", "date"])
+        df.sort_values(["symbol", "date"], kind="mergesort")
         .drop_duplicates(subset=["symbol", "date"], keep="last")
         .reset_index(drop=True)
     )
@@ -512,7 +493,7 @@ def load_qdata_market_panel(
                         how="left",
                         sort=False,
                     )
-                    .sort_values(["symbol", "date"])
+                    .sort_values(["symbol", "date"], kind="mergesort")
                     .reset_index(drop=True)
                 )
                 df["adj_factor"] = (
@@ -607,7 +588,7 @@ def load_flat_market_panel(
     if "symbol" in df.columns:
         df = df[df["symbol"].astype(str).str.strip() != ""]
     if "symbol" in df.columns and "date" in df.columns and not df.empty:
-        df = df.sort_values(["symbol", "date"]).drop_duplicates(
+        df = df.sort_values(["symbol", "date"], kind="mergesort").drop_duplicates(
             subset=["symbol", "date"], keep="last"
         )
     return df.reset_index(drop=True)

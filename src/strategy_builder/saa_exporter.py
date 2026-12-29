@@ -31,11 +31,18 @@ import pprint
 import sys
 import textwrap
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from strategy_builder.contract import PresetSpec, StrategyCard, load_strategy_card
+import pandas as pd
+
+from strategy_builder.contract import (
+    PresetSpec,
+    StrategyCard,
+    compute_weights_sha256,
+    load_strategy_card,
+)
 
 ALLOWED_THIRD_PARTY_MODULES: frozenset[str] = frozenset({"numpy", "pandas", "scipy"})
 
@@ -255,6 +262,53 @@ def compute_logic_sha256_from_source(
     return h.hexdigest()
 
 
+
+def _reject_non_finite_json(token: str) -> Any:
+    raise ValueError(f"Non-standard JSON constant not allowed in passport: {token}")
+
+
+def _loads_strict_json(text: str) -> Any:
+    return json.loads(text, parse_constant=_reject_non_finite_json)
+
+
+def _is_finite_number(val: Any) -> bool:
+    return (
+        not isinstance(val, bool)
+        and isinstance(val, numbers.Real)
+        and math.isfinite(float(val))
+    )
+
+
+def compute_passport_sha256(payload: dict[str, Any]) -> str:
+    """Compute canonical SHA-256 hex digest over passport fields excluding passport_sha256."""
+    body = {k: v for k, v in payload.items() if k != "passport_sha256"}
+    canonical = json.dumps(
+        body,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        default=str,
+        allow_nan=False,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _resolve_contained_path(base_dir: Path, raw_path: str) -> tuple[Path | None, str | None]:
+    cleaned = str(raw_path or "").strip()
+    if not cleaned or "\x00" in cleaned:
+        return None, f"PATH_TRAVERSAL: invalid empty or null-byte path {raw_path!r}"
+    p = Path(cleaned)
+    base_res = base_dir.resolve()
+    resolved = p.resolve() if p.is_absolute() else (base_res / p).resolve()
+    try:
+        rel = resolved.relative_to(base_res)
+    except ValueError:
+        return None, f"PATH_TRAVERSAL: path {raw_path!r} escapes passport directory"
+    if str(rel) in ("", "."):
+        return None, f"PATH_TRAVERSAL: path {raw_path!r} resolves to base directory itself"
+    return resolved, None
+
+
 def _parse_iso_utc(ts: str) -> datetime:
     dt = datetime.fromisoformat(ts.strip().replace("Z", "+00:00"))
     if dt.tzinfo is None:
@@ -353,6 +407,7 @@ def _build_evidence_payload(
             "trial_count": passport.get("trial_count"),
             "issued_at": passport.get("issued_at"),
             "expires_at": passport.get("expires_at"),
+            "passport_sha256": passport.get("passport_sha256"),
         },
         "logic_sha256": logic_sha256,
         "weights_sha256": preset_res.get("weights_sha256"),
@@ -510,31 +565,63 @@ def export_saa_package(
         "max_gross_capacity_cny", "style_groups", "approved_horizons",
     }.intersection(card.raw) and card.hold_days == 1 and not card.benchmark
 
-    # 4. Load & verify strategy-evaluation Passport
-    passport = json.loads(Path(passport_path).read_text(encoding="utf-8-sig"))
+    # 4. Load & verify strategy-evaluation Passport (aligned with official StrategyPassport contract)
+    pp_file = Path(passport_path)
+    pp_text = pp_file.read_text(encoding="utf-8-sig")
+    passport = json.loads(pp_text) if allow_draft else _loads_strict_json(pp_text)
     if not isinstance(passport, dict):
         raise ValueError(f"Passport JSON root must be an object, got {type(passport).__name__}")
     passport_sid = passport.get("strategy_id")
     if not allow_draft:
-        if passport.get("schema_version", "strategy_passport/1.0") != "strategy_passport/1.0" or passport.get("mode", "entrypoint") != "entrypoint":
-            raise ValueError("SAA export requires an entrypoint strategy passport")
-        if not passport_sid or passport_sid != card.strategy_id:
+        schema_ver = passport.get("schema_version")
+        if schema_ver != "strategy_passport/1.0":
+            raise ValueError(
+                f"Refusing SAA export: passport schema_version={schema_ver!r} "
+                "(must explicitly be 'strategy_passport/1.0')"
+            )
+        pp_mode = passport.get("mode")
+        if pp_mode != "entrypoint":
+            raise ValueError(
+                f"Refusing SAA export: passport mode={pp_mode!r} "
+                "(must explicitly be 'entrypoint')"
+            )
+        if not isinstance(passport_sid, str) or not passport_sid.strip() or passport_sid != card.strategy_id:
             raise ValueError(
                 f"Passport strategy_id={passport_sid!r} does not match card.strategy_id={card.strategy_id!r}"
             )
+        pp_family = passport.get("family_id")
+        if not isinstance(pp_family, str) or not pp_family.strip() or pp_family != card.effective_family_id:
+            raise ValueError(
+                f"Passport family_id={pp_family!r} does not match card.effective_family_id={card.effective_family_id!r}"
+            )
+        pp_track = passport.get("track")
+        if not isinstance(pp_track, str) or not pp_track.strip() or pp_track != card.track:
+            raise ValueError(
+                f"Passport track={pp_track!r} does not match card.track={card.track!r}"
+            )
+        if "version" in passport:
+            pp_ver = passport.get("version")
+            if not isinstance(pp_ver, str) or not pp_ver.strip() or pp_ver != card.version:
+                raise ValueError(
+                    f"Passport version={pp_ver!r} does not match card.version={card.version!r}"
+                )
+        elif not legacy_allowed:
+            raise ValueError("Refusing SAA export: passport missing required version")
     elif passport_sid and passport_sid != card.strategy_id:
         raise ValueError(
             f"Passport strategy_id={passport_sid!r} does not match card.strategy_id={card.strategy_id!r}"
         )
 
     raw_verdict = passport.get("verdict")
+    if not allow_draft and not isinstance(raw_verdict, str):
+        raise ValueError(f"Passport verdict must be a string, got {type(raw_verdict).__name__}")
     verdict = "REJECT" if raw_verdict is None else str(raw_verdict)
     raw_approved = passport.get("approved_presets")
     if raw_approved is None:
         approved_presets: list[str] = []
     elif isinstance(raw_approved, list):
-        if not all(isinstance(x, str) for x in raw_approved):
-            raise ValueError("Passport approved_presets entries must all be strings")
+        if not all(isinstance(x, str) and bool(x.strip()) for x in raw_approved):
+            raise ValueError("Passport approved_presets entries must all be non-empty strings")
         approved_presets = list(raw_approved)
     else:
         raise ValueError(
@@ -557,12 +644,83 @@ def export_saa_package(
                 f"Refusing SAA export: passport verdict is {verdict!r} (must be 'PASS'). "
                 "Pass allow_draft=True only for non-production dry-run inspection."
             )
+        raw_reasons = passport.get("reasons")
+        if raw_reasons is not None and (not isinstance(raw_reasons, list) or len(raw_reasons) > 0):
+            raise ValueError(
+                "Refusing SAA export: PASS passport contains non-empty or non-list rejection reasons"
+            )
+        if not approved_presets:
+            raise ValueError("Refusing SAA export: passport has no approved_presets")
+        if len(set(approved_presets)) != len(approved_presets):
+            raise ValueError("Refusing SAA export: passport approved_presets contains duplicates")
         if preset not in approved_presets:
             raise ValueError(
                 f"Refusing SAA export: preset {preset!r} is not in passport approved_presets={approved_presets}."
             )
-        passport_sha = passport.get("logic_sha256")
+        raw_rejected = passport.get("rejected_presets")
+        if raw_rejected is not None and not isinstance(raw_rejected, dict):
+            raise ValueError(
+                f"Passport rejected_presets must be an object, got {type(raw_rejected).__name__}"
+            )
+        rejected_keys = set(raw_rejected.keys()) if isinstance(raw_rejected, dict) else set()
+        overlap = sorted(set(approved_presets) & rejected_keys)
+        if overlap:
+            raise ValueError(
+                f"Refusing SAA export: preset(s) {overlap} listed in both approved_presets and rejected_presets"
+            )
+
+        raw_trial_count = passport.get("trial_count")
+        if isinstance(raw_trial_count, bool) or not isinstance(raw_trial_count, int) or raw_trial_count < 1:
+            raise ValueError(
+                f"Refusing SAA export: passport trial_count must be integer >= 1, got {raw_trial_count!r}"
+            )
+
+        raw_mc = passport.get("manifest_commit")
+        if raw_mc is not None and not isinstance(raw_mc, str):
+            raise ValueError(
+                f"Refusing SAA export: passport manifest_commit must be str or null, got {type(raw_mc).__name__}"
+            )
+        if card.signal_origin == "factor" and (not isinstance(raw_mc, str) or not raw_mc.strip()):
+            raise ValueError(
+                "Refusing SAA export: factor strategy passport missing required non-empty manifest_commit"
+            )
+
+        if "max_portfolio_weight" in passport and passport["max_portfolio_weight"] is not None:
+            pp_mpw = passport["max_portfolio_weight"]
+            if not _is_finite_number(pp_mpw) or not (0.0 < float(pp_mpw) <= 1.0):
+                raise ValueError(f"Passport invalid max_portfolio_weight={pp_mpw!r}")
+            if abs(float(pp_mpw) - float(card.max_portfolio_weight)) > 1e-6:
+                raise ValueError(
+                    f"Passport max_portfolio_weight={pp_mpw} does not match card={card.max_portfolio_weight}"
+                )
+
+        if "max_gross_capacity_cny" in passport:
+            pp_cap = passport["max_gross_capacity_cny"]
+            if pp_cap is not None:
+                if not _is_finite_number(pp_cap) or float(pp_cap) <= 0.0:
+                    raise ValueError(f"Passport invalid max_gross_capacity_cny={pp_cap!r}")
+                if card.max_gross_capacity_cny is None or abs(float(pp_cap) - float(card.max_gross_capacity_cny)) > 0.01:
+                    raise ValueError(
+                        f"Passport max_gross_capacity_cny={pp_cap} does not match card={card.max_gross_capacity_cny}"
+                    )
+            elif card.max_gross_capacity_cny is not None:
+                raise ValueError(
+                    f"Passport max_gross_capacity_cny=None does not match card={card.max_gross_capacity_cny}"
+                )
+
         if verify_hash:
+            declared_pp_sha = passport.get("passport_sha256")
+            if not isinstance(declared_pp_sha, str) or not declared_pp_sha.strip():
+                raise ValueError(
+                    "Refusing SAA export: passport missing required passport_sha256 integrity digest. Re-run strategy-eval check."
+                )
+            actual_pp_sha = compute_passport_sha256(passport)
+            if declared_pp_sha != actual_pp_sha:
+                raise ValueError(
+                    f"Passport tamper detected: passport_sha256 mismatch "
+                    f"(expected {declared_pp_sha[:12]}, got {actual_pp_sha[:12]})."
+                )
+            passport_sha = passport.get("logic_sha256")
             if not isinstance(passport_sha, str) or not passport_sha.strip():
                 raise ValueError(
                     "Refusing SAA export: passport missing required logic_sha256 (must be non-empty str). Re-run strategy-eval check."
@@ -580,33 +738,57 @@ def export_saa_package(
                     f"does not match passport logic_sha256={passport_sha}. Re-run strategy-eval check."
                 )
             computed_logic_sha = passport_sha
+
+        issued_at = passport.get("issued_at")
+        if not isinstance(issued_at, str) or not issued_at.strip():
+            raise ValueError(
+                "Refusing SAA export: passport missing required issued_at (must be non-empty str)."
+            )
+        issued_dt = _parse_iso_utc(issued_at)
+        if issued_dt > now + timedelta(days=1):
+            raise ValueError(
+                f"Refusing SAA export: passport issued_at ({issued_at}) is in the future relative to {now.isoformat()}"
+            )
+
         expires_at = passport.get("expires_at")
-        if verify_expiry:
-            if not isinstance(expires_at, str) or not expires_at.strip():
-                raise ValueError(
-                    "Refusing SAA export: passport missing required expires_at (must be non-empty str). Re-run strategy-eval check."
-                )
-            exp_dt = _parse_iso_utc(expires_at)
-            if now > exp_dt:
-                raise ValueError(
-                    f"Passport expired at {expires_at} (current UTC={now.isoformat()}). Re-run strategy-eval check."
-                )
+        if not isinstance(expires_at, str) or not expires_at.strip():
+            raise ValueError(
+                "Refusing SAA export: passport missing required expires_at (must be non-empty str). Re-run strategy-eval check."
+            )
+        exp_dt = _parse_iso_utc(expires_at)
+        if issued_dt > exp_dt:
+            raise ValueError(
+                f"Refusing SAA export: passport issued_at ({issued_at}) > expires_at ({expires_at})"
+            )
+        if verify_expiry and now > exp_dt:
+            raise ValueError(
+                f"Passport expired at {expires_at} (current UTC={now.isoformat()}). Re-run strategy-eval check."
+            )
 
     raw_preset_results = passport.get("preset_results")
     if not allow_draft:
-        if raw_preset_results is not None and not isinstance(raw_preset_results, dict):
+        if not isinstance(raw_preset_results, dict):
             raise ValueError(
                 f"Passport preset_results must be an object, got {type(raw_preset_results).__name__}"
             )
-        if isinstance(raw_preset_results, dict) and preset_obj.name in raw_preset_results:
-            raw_entry = raw_preset_results[preset_obj.name]
+        for app_preset in approved_presets:
+            if app_preset not in raw_preset_results:
+                raise ValueError(
+                    f"Refusing SAA export: approved preset {app_preset!r} missing from passport preset_results"
+                )
+            raw_entry = raw_preset_results[app_preset]
             if not isinstance(raw_entry, dict):
                 raise ValueError(
-                    f"Passport preset_results[{preset_obj.name!r}] must be an object, got {type(raw_entry).__name__}"
+                    f"Passport preset_results[{app_preset!r}] must be an object, got {type(raw_entry).__name__}"
                 )
-            if "passed" in raw_entry and raw_entry.get("passed") is not True:
+            if raw_entry.get("passed") is not True:
                 raise ValueError(
-                    f"Refusing SAA export: passport preset_results[{preset_obj.name!r}].passed is not True"
+                    f"Refusing SAA export: passport preset_results[{app_preset!r}].passed is not True"
+                )
+            declared_pname = raw_entry.get("preset")
+            if declared_pname is not None and declared_pname != app_preset:
+                raise ValueError(
+                    f"Refusing SAA export: passport preset_results[{app_preset!r}].preset={declared_pname!r} mismatch"
                 )
     preset_res = _get_preset_result(passport, preset_obj.name)
     raw_weights_sha = preset_res.get("weights_sha256")
@@ -615,6 +797,58 @@ def export_saa_package(
             f"Passport preset_results[{preset_obj.name!r}].weights_sha256 must be str or null, "
             f"got {type(raw_weights_sha).__name__}"
         )
+    if not allow_draft:
+        if not isinstance(raw_weights_sha, str) or not raw_weights_sha.strip():
+            raise ValueError(
+                f"Refusing SAA export: passport preset_results[{preset_obj.name!r}] missing required weights_sha256"
+            )
+        raw_w_path = preset_res.get("weights_path")
+        if raw_w_path is not None and str(raw_w_path).strip():
+            wp, wp_err = _resolve_contained_path(pp_file.parent, str(raw_w_path))
+            if wp_err is not None or wp is None:
+                raise ValueError(f"Refusing SAA export: preset {preset_obj.name!r}: {wp_err}")
+            if verify_hash:
+                if not wp.is_file():
+                    raise ValueError(
+                        f"Refusing SAA export: weights file not found for preset {preset_obj.name!r}: {wp}"
+                    )
+                try:
+                    actual_w_sha = compute_weights_sha256(pd.read_parquet(wp))
+                except Exception as exc:
+                    raise ValueError(
+                        f"Refusing SAA export: unreadable/corrupt weights file for preset {preset_obj.name!r}: {exc}"
+                    ) from exc
+                if actual_w_sha != raw_weights_sha:
+                    raise ValueError(
+                        f"Refusing SAA export: weights file tampered for preset {preset_obj.name!r} "
+                        f"(expected {raw_weights_sha[:12]}, got {actual_w_sha[:12]})"
+                    )
+        raw_r_path = preset_res.get("returns_path")
+        raw_r_sha = preset_res.get("returns_sha256")
+        if raw_r_path is not None or raw_r_sha is not None:
+            if not isinstance(raw_r_path, str) or not raw_r_path.strip() or not isinstance(raw_r_sha, str) or not raw_r_sha.strip():
+                raise ValueError(
+                    f"Refusing SAA export: preset {preset_obj.name!r} has incomplete or invalid returns_path/returns_sha256"
+                )
+            rp, rp_err = _resolve_contained_path(pp_file.parent, raw_r_path)
+            if rp_err is not None or rp is None:
+                raise ValueError(f"Refusing SAA export: preset {preset_obj.name!r}: {rp_err}")
+            if verify_hash:
+                if not rp.is_file():
+                    raise ValueError(
+                        f"Refusing SAA export: returns file not found for preset {preset_obj.name!r}: {rp}"
+                    )
+                try:
+                    actual_r_sha = hashlib.sha256(rp.read_bytes()).hexdigest()
+                except OSError as exc:
+                    raise ValueError(
+                        f"Refusing SAA export: unreadable returns file for preset {preset_obj.name!r}: {exc}"
+                    ) from exc
+                if actual_r_sha != raw_r_sha:
+                    raise ValueError(
+                        f"Refusing SAA export: returns file tampered for preset {preset_obj.name!r} "
+                        f"(expected {raw_r_sha[:12]}, got {actual_r_sha[:12]})"
+                    )
     weights_sha256: str | None = raw_weights_sha
     raw_issued_at = passport.get("issued_at")
     if now_utc is not None:

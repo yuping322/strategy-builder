@@ -256,11 +256,18 @@ def main(argv: list[str] | None = None) -> int:
                 seed=0,
             )
             weights = builder(ctx)
+            valid_dates = (
+                panel["date"]
+                if (not panel.empty and "date" in panel.columns and panel["date"].notna().any())
+                else None
+            )
             art = export_target_weights(
                 weights,
                 strategy_id=card.strategy_id,
                 preset_name=preset.name,
                 output_dir=Path(args.output_dir),
+                max_single_stock_weight=card.max_single_stock_weight,
+                valid_dates=valid_dates,
             )
         except (QDataLakeError, ValueError, KeyError, TypeError, AttributeError, ImportError, OSError, RuntimeError) as exc:
             print(json.dumps({"built": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)

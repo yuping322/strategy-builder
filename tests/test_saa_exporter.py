@@ -13,6 +13,7 @@ from strategy_builder.cli import main as cli_main
 from strategy_builder.contract import load_strategy_card
 from strategy_builder.saa_exporter import (
     compute_logic_sha256_from_source,
+    compute_passport_sha256,
     export_saa_package,
     verify_zero_external_dependencies,
 )
@@ -27,6 +28,7 @@ def _write_passport(
     verdict: str = "PASS",
     approved_presets: list[str] | None = None,
     logic_sha256: str | None = None,
+    issued_at: str = "2026-12-22T05:30:00+00:00",
     expires_at: str = "2099-03-22T05:30:00+00:00",
 ) -> Path:
     card = load_strategy_card(card_path)
@@ -38,8 +40,9 @@ def _write_passport(
         "mode": "entrypoint",
         "verdict": verdict,
         "strategy_id": card.strategy_id,
-        "family_id": card.family_id,
-        "track": "low_freq",
+        "family_id": card.effective_family_id,
+        "track": card.track,
+        "version": card.version,
         "orthogonality_scope": "incremental",
         "logic_sha256": logic_sha256,
         "bundle_version": "v2026.12",
@@ -66,9 +69,12 @@ def _write_passport(
             }
         },
         "recommended_weight_range": [0.05, 0.15],
-        "issued_at": "2026-12-22T05:30:00+00:00",
+        "issued_at": issued_at,
         "expires_at": expires_at,
+        "rejected_presets": {},
+        "reasons": [],
     }
+    payload["passport_sha256"] = compute_passport_sha256(payload)
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return path
 
@@ -159,6 +165,7 @@ def test_export_saa_blocks_hash_drift_and_expired_passport(tmp_path: Path) -> No
         strat_path=strat_py,
         card_path=card_yaml,
         verdict="PASS",
+        issued_at="2019-10-01T00:00:00+00:00",
         expires_at="2020-01-01T00:00:00+00:00",
     )
     with pytest.raises(ValueError, match="Passport expired"):

@@ -6,6 +6,7 @@ import hashlib
 import math
 import numbers
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
@@ -25,6 +26,9 @@ ALLOWED_REBALANCE_TYPES = ("periodic", "event")
 ALLOWED_SIGNAL_ORIGINS = ("factor", "non_factor")
 ALLOWED_FACTOR_USAGES = ("primary", "gate", "overlay")
 ALLOWED_SIGNAL_SEMANTICS = ("auto", "target_portfolio", "entry_cohort")
+ALLOWED_QUALIFIED_FUNCTIONS = ("RETURN", "PROTECTION", "DIVERSIFICATION", "EXECUTION")
+ALLOWED_IMPLEMENTATION_FORMS = ("STANDALONE", "OVERLAY", "TIMING")
+CANONICAL_A_SHARE_SYMBOL_RE = re.compile(r"\A\d{6}\.(?:SH|SZ|BJ)\Z")
 REQUIRED_WEIGHT_COLUMNS = ("date", "symbol", "weight")
 MAX_PRESETS = 3
 SAFE_IDENTIFIER_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
@@ -37,6 +41,42 @@ def is_safe_identifier(value: str) -> bool:
         and ".." not in value
         and bool(SAFE_IDENTIFIER_RE.match(value))
     )
+
+
+def canonicalize_a_share_symbol(raw: object) -> str:
+    """Normalize symbol formats into canonical '<6-digit>.SH/.SZ/.BJ'."""
+    if raw is None or raw is pd.NA or raw is pd.NaT or isinstance(raw, bool):
+        return ""
+    if isinstance(raw, float) and np.isnan(raw):
+        return ""
+    try:
+        if bool(pd.isna(raw)):
+            return ""
+    except (TypeError, ValueError):
+        pass
+    s = str(raw).strip().upper()
+    if not s:
+        return s
+    if s.endswith(".XSHG"):
+        return f"{s[:-5]}.SH"
+    if s.endswith(".XSHE"):
+        return f"{s[:-5]}.SZ"
+    if s.endswith(".BJSE"):
+        return f"{s[:-5]}.BJ"
+    if "." in s:
+        left, right = s.split(".", 1)
+        if left in {"SH", "SZ", "BJ"} and right.isdigit():
+            return f"{right}.{left}"
+        return s
+    if len(s) == 8 and s[:2] in {"SH", "SZ", "BJ"} and s[2:].isdigit():
+        return f"{s[2:]}.{s[:2]}"
+    if s.isdigit() and len(s) == 6:
+        if s.startswith(("6", "5", "90")):
+            return f"{s}.SH"
+        if s.startswith(("8", "4", "92")):
+            return f"{s}.BJ"
+        return f"{s}.SZ"
+    return s
 
 
 @dataclass(frozen=True)
@@ -149,9 +189,27 @@ class StrategyCard:
         if isinstance(self.hold_days, bool) or not isinstance(self.hold_days, int) or self.hold_days < 1:
             errs.append("hold_days must be a positive integer")
         if self.max_gross_capacity_cny is not None and (
-            not math.isfinite(self.max_gross_capacity_cny) or self.max_gross_capacity_cny <= 0
+            isinstance(self.max_gross_capacity_cny, bool)
+            or not isinstance(self.max_gross_capacity_cny, (int, float))
+            or not math.isfinite(float(self.max_gross_capacity_cny))
+            or float(self.max_gross_capacity_cny) <= 0
         ):
             errs.append("max_gross_capacity_cny must be finite and positive")
+        bad_funcs = [f for f in self.qualified_functions if f not in ALLOWED_QUALIFIED_FUNCTIONS]
+        if not self.qualified_functions or bad_funcs:
+            errs.append(
+                f"invalid qualified_functions={self.qualified_functions!r}; "
+                f"allowed={ALLOWED_QUALIFIED_FUNCTIONS}"
+            )
+        if self.implementation_form not in ALLOWED_IMPLEMENTATION_FORMS:
+            errs.append(
+                f"invalid implementation_form={self.implementation_form!r}; "
+                f"allowed={ALLOWED_IMPLEMENTATION_FORMS}"
+            )
+        if any(not isinstance(h, str) or not h.strip() for h in self.approved_horizons):
+            errs.append("approved_horizons entries must be non-empty strings")
+        if any(not isinstance(g, str) or not g.strip() for g in self.style_groups):
+            errs.append("style_groups entries must be non-empty strings")
         if self.track not in ALLOWED_TRACKS:
             errs.append(f"invalid track={self.track!r}; allowed={ALLOWED_TRACKS}")
         if self.rebalance_type not in ALLOWED_REBALANCE_TYPES:
@@ -504,7 +562,13 @@ def _normalize_weights_date_col(series: pd.Series) -> pd.Series:
     return pd.to_datetime(s_str, errors="coerce", format="mixed").dt.normalize()
 
 
-def validate_target_weights_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
+def validate_target_weights_frame(
+    df: pd.DataFrame,
+    *,
+    max_single_stock_weight: float | None = None,
+    max_total_weight: float = 1.0,
+    valid_dates: Sequence[Any] | pd.Series | pd.Index | None = None,
+) -> tuple[pd.DataFrame, list[str]]:
     errs: list[str] = []
     if not isinstance(df, pd.DataFrame):
         return pd.DataFrame(columns=list(REQUIRED_WEIGHT_COLUMNS)), [
@@ -529,7 +593,13 @@ def validate_target_weights_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, list[
     out["date"] = _normalize_weights_date_col(out["date"])
     if out["date"].isna().any():
         errs.append("target weights contain NaT/invalid date values")
-    out["symbol"] = raw_sym.astype(str).str.strip()
+    out["symbol"] = raw_sym.map(canonicalize_a_share_symbol)
+    non_empty_syms = out["symbol"][out["symbol"] != ""]
+    if not non_empty_syms.empty:
+        bad_mask = ~non_empty_syms.str.fullmatch(CANONICAL_A_SHARE_SYMBOL_RE)
+        if bool(bad_mask.any()):
+            sample_bad = non_empty_syms[bad_mask].unique()[:3].tolist()
+            errs.append(f"target weights contain invalid A-share symbol codes: {sample_bad}")
     if pd.api.types.is_bool_dtype(out["weight"]) or out["weight"].map(lambda x: isinstance(x, bool)).any():
         errs.append("target weights contain boolean values (expected float)")
     out["weight"] = pd.to_numeric(out["weight"], errors="coerce")
@@ -551,10 +621,32 @@ def validate_target_weights_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, list[
         and not out["date"].isna().any()
         and not pd.api.types.is_bool_dtype(out["weight"])
     ):
+        if max_single_stock_weight is not None:
+            if (
+                isinstance(max_single_stock_weight, bool)
+                or not math.isfinite(float(max_single_stock_weight))
+                or not (0.0 < float(max_single_stock_weight) <= 1.0)
+            ):
+                errs.append(f"invalid max_single_stock_weight={max_single_stock_weight!r}")
+            elif (out["weight"] > float(max_single_stock_weight) + 1e-6).any():
+                errs.append(
+                    f"single-stock target weight exceeds max_single_stock_weight="
+                    f"{float(max_single_stock_weight):.4f} (max={float(out['weight'].max()):.4f})"
+                )
         daily_gross = out.groupby("date")["weight"].sum()
-        if (daily_gross > 1.0 + 1e-6).any():
-            errs.append(f"daily gross target weight exceeds 1.0 (max={float(daily_gross.max()):.4f})")
-    out = out.sort_values(["date", "symbol"]).reset_index(drop=True)
+        if (daily_gross > float(max_total_weight) + 1e-6).any():
+            errs.append(
+                f"daily gross target weight exceeds {float(max_total_weight):.4f} "
+                f"(max={float(daily_gross.max()):.4f})"
+            )
+    if valid_dates is not None and not out.empty and not out["date"].isna().any():
+        valid_series = _normalize_weights_date_col(pd.Series(list(valid_dates))).dropna()
+        valid_set = set(valid_series.tolist())
+        bad_dates = sorted({d for d in out["date"].tolist() if d not in valid_set})
+        if bad_dates:
+            sample = [pd.Timestamp(d).strftime("%Y-%m-%d") for d in bad_dates[:3]]
+            errs.append(f"target weights contain non-trading/out-of-panel dates: {sample}")
+    out = out.sort_values(["date", "symbol"], kind="mergesort").reset_index(drop=True)
     return out, errs
 
 
@@ -563,10 +655,11 @@ def compute_weights_sha256(df: pd.DataFrame) -> str:
         return hashlib.sha256(b"EMPTY").hexdigest()
     norm = df.loc[:, ["date", "symbol", "weight"]].copy()
     norm["date"] = _normalize_weights_date_col(norm["date"]).dt.strftime("%Y-%m-%d")
-    norm["symbol"] = norm["symbol"].astype(str).str.strip()
-    norm["weight"] = norm["weight"].astype(float).round(8) + 0.0
-    norm = norm.sort_values(["date", "symbol"]).reset_index(drop=True)
+    norm["symbol"] = norm["symbol"].map(canonicalize_a_share_symbol)
+    norm["weight"] = pd.to_numeric(norm["weight"], errors="coerce").round(8)
+    norm = norm.sort_values(["date", "symbol", "weight"], kind="mergesort", na_position="last").reset_index(drop=True)
     h = hashlib.sha256()
     for row in norm.itertuples(index=False, name=None):
-        h.update(f"{row[0]}|{row[1]}|{row[2]:.8f}\n".encode())
+        w_val = 0.0 if abs(float(row[2])) < 1e-12 else float(row[2])
+        h.update(f"{row[0]}|{row[1]}|{w_val:.8f}\n".encode())
     return h.hexdigest()

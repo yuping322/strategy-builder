@@ -233,6 +233,7 @@ def write_synthetic_strategy_fixture(
             "required_data_feeds:\n"
             "  - fulla_daily\n"
             "max_portfolio_weight: 0.25\n"
+            "max_single_stock_weight: 0.20\n"
             f"signal_origin: {signal_origin}\n"
             f"{factor_block}"
             "presets:\n"

@@ -34,6 +34,7 @@ from strategy_builder.manifest_loader import (
 from strategy_builder.qdata_bridge import load_qdata_market_panel
 from strategy_builder.saa_exporter import (
     compute_logic_sha256_from_source,
+    compute_passport_sha256,
     export_saa_package,
 )
 
@@ -314,18 +315,24 @@ def test_saa_exporter_dual_parity_v033_and_v032(tmp_path: Path) -> None:
 
     for label, sha in (("v033", sha_v033), ("v032", sha_v032)):
         pp_file = tmp_path / f"passport_{label}.json"
-        pp_file.write_text(
-            json.dumps(
-                {
-                    "strategy_id": "dual_parity_v1",
-                    "verdict": "PASS",
-                    "approved_presets": ["std"],
-                    "logic_sha256": sha,
-                    "expires_at": "2099-01-01T00:00:00Z",
-                }
-            ),
-            encoding="utf-8",
-        )
+        pp_obj = {
+            "schema_version": "strategy_passport/1.0",
+            "mode": "entrypoint",
+            "strategy_id": "dual_parity_v1",
+            "family_id": "dual_parity_v1",
+            "track": "low_freq",
+            "version": "1.0.0",
+            "verdict": "PASS",
+            "approved_presets": ["std"],
+            "rejected_presets": {},
+            "preset_results": {"std": {"preset": "std", "passed": True, "weights_sha256": "a" * 64}},
+            "trial_count": 1,
+            "logic_sha256": sha,
+            "issued_at": "2026-12-22T00:00:00Z",
+            "expires_at": "2099-01-01T00:00:00Z",
+        }
+        pp_obj["passport_sha256"] = compute_passport_sha256(pp_obj)
+        pp_file.write_text(json.dumps(pp_obj), encoding="utf-8")
         res = export_saa_package(
             strategy_path=strat_file,
             card_path=card_file,
@@ -338,18 +345,24 @@ def test_saa_exporter_dual_parity_v033_and_v032(tmp_path: Path) -> None:
     card_tp_file = tmp_path / "card_tp.yaml"
     card_tp_file.write_text(card_yaml + "signal_semantics: target_portfolio\n", encoding="utf-8")
     pp_legacy = tmp_path / "passport_legacy_reject.json"
-    pp_legacy.write_text(
-        json.dumps(
-            {
-                "strategy_id": "dual_parity_v1",
-                "verdict": "PASS",
-                "approved_presets": ["std"],
-                "logic_sha256": sha_v032,
-                "expires_at": "2099-01-01T00:00:00Z",
-            }
-        ),
-        encoding="utf-8",
-    )
+    pp_rej_obj = {
+        "schema_version": "strategy_passport/1.0",
+        "mode": "entrypoint",
+        "strategy_id": "dual_parity_v1",
+        "family_id": "dual_parity_v1",
+        "track": "low_freq",
+        "version": "1.0.0",
+        "verdict": "PASS",
+        "approved_presets": ["std"],
+        "rejected_presets": {},
+        "preset_results": {"std": {"preset": "std", "passed": True, "weights_sha256": "a" * 64}},
+        "trial_count": 1,
+        "logic_sha256": sha_v032,
+        "issued_at": "2026-12-22T00:00:00Z",
+        "expires_at": "2099-01-01T00:00:00Z",
+    }
+    pp_rej_obj["passport_sha256"] = compute_passport_sha256(pp_rej_obj)
+    pp_legacy.write_text(json.dumps(pp_rej_obj), encoding="utf-8")
     with pytest.raises(ValueError, match="Hash drift detected"):
         export_saa_package(
             strategy_path=strat_file,

@@ -121,16 +121,22 @@ def apply_industry_and_single_cap(
                 changed = True
 
         # 2. Industry cap (only enforce when real industry labels are present)
+        def _norm_ind(raw_ind: object) -> str:
+            if raw_ind is None:
+                return ""
+            s_ind = str(raw_ind).strip()
+            return "" if not s_ind or s_ind.upper() in {"UNKNOWN", "NONE", "NAN"} else s_ind
+
         ind_sums: dict[str, float] = {}
         for sym, w in weights.items():
-            ind = str(ind_map.get(sym, "UNKNOWN"))
-            if ind and ind != "UNKNOWN":
+            ind = _norm_ind(ind_map.get(sym))
+            if ind:
                 ind_sums[ind] = ind_sums.get(ind, 0.0) + w
         for ind, ind_w in ind_sums.items():
             if ind_w > max_industry_weight + 1e-12:
                 ratio = max_industry_weight / ind_w
                 for sym in list(weights):
-                    if str(ind_map.get(sym, "UNKNOWN")) == ind:
+                    if _norm_ind(ind_map.get(sym)) == ind:
                         weights[sym] *= ratio
                 changed = True
 
