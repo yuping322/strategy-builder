@@ -1,0 +1,2 @@
+-r requirements-qdata.txt
+factor-compute @ git+https://github.com/yuping322/factor-compute.git@f2f55748c1a95b8612b853be42fb42c2363450f4

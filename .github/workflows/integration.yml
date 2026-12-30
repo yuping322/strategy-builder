@@ -8,6 +8,7 @@ on:
 jobs:
   e2e-integration:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout strategy-builder
         uses: actions/checkout@v6
@@ -27,12 +28,25 @@ jobs:
       - name: Install strategy-evaluation & strategy-builder
         run: |
           python -m pip install --upgrade pip
-          pip install -e ./strategy-evaluation
-          pip install -e "./strategy-builder[dev]" -r strategy-builder/requirements-qdata.txt
+          python -m pip install -e ./strategy-evaluation -e "./strategy-builder[dev]" -r strategy-builder/requirements-factors.txt
+          python -m pip check
 
       - name: Run full E2E suite (zero skips expected)
         working-directory: strategy-builder
-        run: pytest --cov=strategy_builder --cov-report=term-missing --cov-fail-under=85
+        timeout-minutes: 10
+        run: |
+          python -m pytest -vv -o faulthandler_timeout=60 --durations=10 \
+            --cov=strategy_builder --cov-report=term-missing --cov-fail-under=90 \
+            --junitxml="$RUNNER_TEMP/integration.xml"
+          python - "$RUNNER_TEMP/integration.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          skipped = ET.parse(sys.argv[1]).findall(".//testcase[skipped]")
+          if skipped:
+              names = ", ".join(case.attrib["name"] for case in skipped)
+              raise SystemExit(f"Integration tests skipped: {names}")
+          PY
 
       - name: Run CLI doctor diagnostics
         if: always()
