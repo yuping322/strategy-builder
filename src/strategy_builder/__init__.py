@@ -38,7 +38,7 @@ from strategy_builder.weight_exporter import (
     export_target_weights,
 )
 
-__version__ = "2.3.1"
+__version__ = "3.0.0"
 
 __all__ = [
     "ALLOWED_EXECUTION_TIMINGS",

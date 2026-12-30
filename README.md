@@ -1,17 +1,21 @@
-# strategy-builder (v2.4.0 — Frozen Zero-Strategy Infrastructure)
+# strategy-builder 3.0
 
-**Status**: `Frozen Infrastructure v2.4.0` (2026-12-24)  
-**Role**: Pure L2a factor-to-strategy construction and export infrastructure bridging `quant-data-platform` (qdata v3.6/v3.7) + `factor-evaluation` (`factor_manifest/1.0` & `1.1`) → `strategy-evaluation` (v0.3.3+) → `short-alpha-admission` (`extensions/src/short_alpha_admission_extensions/`).
+SB 用于在仓库外生成、修改和验证 A 股日线策略。模型产出完整 Python 源码、策略卡和研究假设。SB 负责执行开发检查和冻结，正式评估由 strategy-evaluation 生成原生凭证。策略交付仍进入 SAA 的 short_alpha_admission_extensions 扩展包，初始分配为零。
 
-## Hard Architectural Boundaries (Frozen)
+**[从研究任务到模型生成、修复、评估与交付](docs/MODEL_DEVELOPMENT_GUIDE.md)**
 
-1. **Zero Strategies In-Repo (仓内零策略)**: `strategy-builder` holds **no** concrete strategies, research notebooks, or strategy templates (`research/`, `templates/`, `strategies/` are forbidden by CI and `doctor`).
-2. **Construct & Export Only (只做构造导出)**: All new strategies live externally and are exported via `strategy-builder export-saa` into the **SAA extension package**:
-   - `extensions/src/short_alpha_admission_extensions/strategies/<strategy_id>.py`
-   - `extensions/src/short_alpha_admission_extensions/profiles/<strategy_id>_profile.py`
-   - `docs/evidence/admissions/<strategy_id>.json`
-3. **Code Freeze (代码不再增加)**: Feature-frozen as pure factor-to-strategy infrastructure (`src/strategy_builder/`). No new strategies or feature expansion; only strictly scoped bug/compatibility fixes.
-4. **Strict Unidirectional Dependencies**: `src/strategy_builder/` never imports `short_alpha_admission`, `short_alpha_admission_extensions`, `factor_evaluation`, or `strategy_evaluation.{gates,execution,ledger,passport}`.
+| 任务 | 输入 | 核心检查 |
+|---|---|---|
+| NEW | 研究目标和开发面板 | 策略契约、时序、持仓约束 |
+| REVISE | 父版本代码、策略卡和开发面板 | 保留家族及策略 ID、修改版本、同窗口对比 |
+| COMPOSE | FE 清单和实际因子值 | 方向、用途、期限、扰动是否影响权重 |
+
+### 使用边界
+
+- 生成代码使用带 `--workspace` 的命令。保留原有文件模式供可信代码使用。文件模式会在当前 Python 进程中加载代码，禁止将未审查的模型源码交给它。
+- 数据来自外部 Parquet 或固定的 quant-data-platform 发布快照。按需调用 factor-compute。读取 factor-evaluation 清单，不在 SB 重写 FE 或 SE 的判定。
+- 开发诊断只用于迭代。负责人审核冻结文件，单独提供后续时间窗和共享试验账本。仅正式 PASS 可以通过工作区命令生成观察包。
+- 仓库中禁止保存策略、研究目录和策略模板。测试使用合成数据。旧版架构说明保留在 [v2 历史文档](docs/ARCHITECTURE_V2.md)。
 
 ## Infrastructure Modules (`src/strategy_builder/`)
 
@@ -23,7 +27,7 @@
 - `weight_exporter.py`: Deterministic ZSTD Parquet target-weights exporter (`date32[day]`).
 - `eval_bridge.py`: Subprocess bridge to `strategy-evaluation` (`strategy-eval check`).
 - `saa_exporter.py`: Zero-dependency AST gate, `logic_sha256` & passport expiry guard, and 3-file SAA extension package exporter.
-- `cli.py`: `strategy-builder {validate, build, submit, export-saa, doctor}`.
+- `cli.py` and `commands.py` route trusted file commands and external workspace commands.
 
 ## Quick Start & Verification
 
@@ -37,7 +41,7 @@ pytest --cov=strategy_builder --cov-fail-under=90
 strategy-builder doctor --repo-root .
 ```
 
-### Export a `PASS` Strategy into the SAA Extension Package
+### Trusted file mode for an existing PASS passport
 
 ```bash
 strategy-builder export-saa \

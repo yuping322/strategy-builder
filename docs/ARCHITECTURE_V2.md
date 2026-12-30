@@ -1,3 +1,5 @@
+> Historical v2 architecture. Use the [3.0 model development guide](MODEL_DEVELOPMENT_GUIDE.md) for current work.
+
 # strategy-builder v2.4.0 Architecture — Frozen Zero-Strategy Infrastructure
 
 ## Positioning

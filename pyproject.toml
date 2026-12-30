@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "strategy-builder"
-version = "2.4.0"
-description = "Frozen, zero-strategy L2a factor-to-strategy construction and SAA-extension export infrastructure."
+version = "3.0.0"
+description = "External model workspaces, strategy validation, SE evaluation and SAA export."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -23,7 +23,7 @@ factors = [
     "factor-compute",
 ]
 eval = [
-    "strategy-evaluation>=0.3.3",
+    "strategy-evaluation==0.3.5",
 ]
 dev = [
     "pytest>=8.0",

@@ -91,7 +91,10 @@ def run_doctor(*, repo_root: Path, qdata_root: str | None = None) -> dict[str, o
                     f"zero-strategy freeze violated: {rel_disp}/ must not exist under {repo_root}"
                 )
 
+    from strategy_builder.isolation import backend
     result: dict[str, object] = {
+        "workspace_backend": backend(),
+        "workspace_version": "3.0",
         "healthy": ok,
         "mode": "frozen_zero_strategy_infra",
         "zero_strategy_verified": zero_strategy_verified,
@@ -107,7 +110,7 @@ def run_doctor(*, repo_root: Path, qdata_root: str | None = None) -> dict[str, o
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="strategy-builder",
-        description="Frozen L2a factor-to-strategy construction and SAA-extension export CLI.",
+        description="SB 3.0 · use init --help for external model workspaces.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -194,10 +197,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_doc = sub.add_parser("doctor", help="Run environment, qdata, and zero-strategy infrastructure health diagnostics.")
     p_doc.add_argument("--repo-root", default=".")
     p_doc.add_argument("--qdata-root", default=None)
+    from strategy_builder.commands import COMMANDS
+
+    parser.epilog = "Workspace commands (--workspace DIR): " + " ".join(COMMANDS)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
+    from strategy_builder import commands
+
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] in commands.COMMANDS and (
+        argv[0] not in ("validate", "build", "submit", "export-saa")
+        or any(s == "--workspace" or s.startswith("--workspace=") for s in argv)
+    ):
+        return commands.main(argv)
     args = build_parser().parse_args(argv)
 
     if args.command == "validate":

@@ -13,3 +13,4 @@ artifacts/
 var/
 out/
 .DS_Store
+.coverage

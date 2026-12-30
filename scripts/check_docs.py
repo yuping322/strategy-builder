@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify v2.4 frozen zero-strategy infrastructure docs and absence of legacy/strategy directories."""
+"""Verify model workspace and zero-strategy infrastructure docs and absence of legacy/strategy directories."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ REQUIRED_DOCS = (
     "README.md",
     "AGENTS.md",
     "docs/ARCHITECTURE_V2.md",
+    "docs/MODEL_DEVELOPMENT_GUIDE.md",
     "docs/MIGRATION_CHECKLIST_FROM_V1.md",
 )
 FORBIDDEN_PATHS = (
