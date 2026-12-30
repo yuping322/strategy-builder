@@ -469,6 +469,10 @@ def test_worker_contract(tmp_path, monkeypatch):
     (tmp_path / "output").mkdir()
     panel = pd.read_parquet(w / "context/market.parquet")
     panel.to_parquet("panel.parquet")
+    # The single-file worker must work without the dataset scanner's thread pools.
+    import pyarrow.parquet as pq
+
+    monkeypatch.setattr(pq, "read_table", lambda *a, **kw: pytest.fail("threaded scanner"))
     write(tmp_path / "card.yaml", response()["card"])
     probes = ["base", "full", "prefix", "shuffle", "factor:close", "zero:close"]
     (tmp_path / "probes.json").write_text(json.dumps(probes))

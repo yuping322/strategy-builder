@@ -34,11 +34,15 @@ def main() -> None:
 
     import candidate  # type: ignore[import-not-found]
     import pandas as pd
+    import pyarrow.parquet as pq
 
     from strategy_builder.contract import StrategyContext, load_strategy_card
 
     card = load_strategy_card(Path("card.yaml"))
-    panel = pd.read_parquet("panel.parquet")
+    # RLIMIT_NPROC includes the runner's other threads on Linux. Avoid Arrow's
+    # dataset scanner and background I/O pool for this single, local file.
+    with pq.ParquetFile("panel.parquet", pre_buffer=False) as source:
+        panel = source.read(use_threads=False).to_pandas(use_threads=False)
     probes = json.loads(Path("probes.json").read_bytes())
     for i, preset in enumerate(card.presets):
         for j, probe in enumerate(probes):
